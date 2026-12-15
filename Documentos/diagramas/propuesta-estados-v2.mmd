@@ -1,0 +1,51 @@
+stateDiagram-v2
+    [*] --> SOLICITUD_ENVIADA: Estudiante solicita (CES habilitada)
+    SOLICITUD_ENVIADA --> REVISION_CURRICULAR: Expediente abierto
+
+    REVISION_CURRICULAR --> REVISION_SECRETARIA: Director aprueba formulario curricular
+    REVISION_CURRICULAR --> DETENIDO_IMPEDIMENTOS: Director registra impedimento
+
+    REVISION_SECRETARIA --> PENDIENTE_EMISION_UREG: Secretario certifica malla + actas
+    REVISION_SECRETARIA --> DETENIDO_IMPEDIMENTOS: Secretario registra impedimento
+
+    DETENIDO_IMPEDIMENTOS --> REVISION_CURRICULAR: Estudiante subsana (curricular)
+    DETENIDO_IMPEDIMENTOS --> REVISION_SECRETARIA: Estudiante subsana (documental)
+
+    PENDIENTE_EMISION_UREG --> NOMINA_SNIESE_ENVIADA: UREG sube acta firmada (SLA 3d/45d) + nómina CSV
+
+    note right of NOMINA_SNIESE_ENVIADA
+        Copia provisional visible con marca
+        NO OFICIAL en todas las páginas
+    end note
+
+    NOMINA_SNIESE_ENVIADA --> RESOLUCION_RECIBIDA: SNIESE auto-registro o depósito write-only SENESCYT/MINEDEC
+
+    note right of RESOLUCION_RECIBIDA
+        Desde aquí: copia provisional oculta en API/caché;
+        solo visible carrera y fecha de emisión
+    end note
+
+    RESOLUCION_RECIBIDA --> VERIFICACION_AUTOMATICA: Disparo automático server-side (CryptoProfile activo)
+    VERIFICACION_AUTOMATICA --> VERIFICADO_PENDIENTE_CONFIRMACION: Digest + firma + CA + OCSP = VALIDA
+    VERIFICACION_AUTOMATICA --> VERIFICACION_FALLIDA: Hash/firma/CA inválida o revocado
+    VERIFICACION_AUTOMATICA --> VERIFICACION_PENDIENTE_REVOCACION: OCSP/CRL caído o unknown (fail-closed)
+
+    VERIFICACION_FALLIDA --> RESOLUCION_RECIBIDA: Nueva carga externa autenticada
+    VERIFICACION_PENDIENTE_REVOCACION --> VERIFICACION_AUTOMATICA: Reintento outbox
+
+    VERIFICADO_PENDIENTE_CONFIRMACION --> TITULO_LISTO_RETIRO: UREG confirma + aviso sin adjuntos
+
+    note right of TITULO_LISTO_RETIRO
+        Notificación imposible antes de
+        verificación VALIDA + confirmación UREG
+    end note
+
+    TITULO_LISTO_RETIRO --> TURNO_AGENDADO: Reserva atómica + QR JWS sin PII
+    TURNO_AGENDADO --> TURNO_AGENDADO: Reagendamiento con motivo obligatorio (Estudiante o UREG)
+    TURNO_AGENDADO --> TITULO_ENTREGADO: Cotejo identidad (titular/tercero) + consumo único QR
+    TITULO_ENTREGADO --> [*]
+
+    TITULO_LISTO_RETIRO --> CORRECCION_SOLICITADA: Error post-registro (UREG, aprobación dual)
+    CORRECCION_SOLICITADA --> NOMINA_SNIESE_ENVIADA: Reproceso aprobado
+    CORRECCION_SOLICITADA --> ANULADO: Anulación oficial (30d)
+    ANULADO --> [*]
