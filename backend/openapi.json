@@ -473,6 +473,68 @@
         }
       }
     },
+    "/calendar/closures": {
+      "post": {
+        "summary": "Add Closure",
+        "operationId": "add_closure_calendar_closures_post",
+        "parameters": [
+          {
+            "name": "x-demo-user",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "X-Demo-User"
+            }
+          },
+          {
+            "name": "x-demo-role",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "enum": [
+                "estudiante",
+                "director",
+                "uar",
+                "senescyt"
+              ],
+              "type": "string",
+              "title": "X-Demo-Role"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Closure"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/cases/{case_id}/appointment": {
       "post": {
         "summary": "Book",
@@ -614,6 +676,77 @@
           }
         }
       }
+    },
+    "/cases/{case_id}/delivery-certificate": {
+      "post": {
+        "summary": "Upload Delivery Certificate",
+        "operationId": "upload_delivery_certificate_cases__case_id__delivery_certificate_post",
+        "parameters": [
+          {
+            "name": "case_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Case Id"
+            }
+          },
+          {
+            "name": "x-demo-user",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "X-Demo-User"
+            }
+          },
+          {
+            "name": "x-demo-role",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "enum": [
+                "estudiante",
+                "director",
+                "uar",
+                "senescyt"
+              ],
+              "type": "string",
+              "title": "X-Demo-Role"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeliveryCertificate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -636,6 +769,34 @@
           "slot_id"
         ],
         "title": "Booking"
+      },
+      "Closure": {
+        "properties": {
+          "day": {
+            "type": "string",
+            "format": "date",
+            "title": "Day"
+          },
+          "site": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Site"
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "day",
+          "site",
+          "reason"
+        ],
+        "title": "Closure"
       },
       "Decision": {
         "properties": {
@@ -661,6 +822,15 @@
           "identity_checked": {
             "type": "boolean",
             "title": "Identity Checked"
+          },
+          "recipient": {
+            "type": "string",
+            "enum": [
+              "estudiante",
+              "familiar"
+            ],
+            "title": "Recipient",
+            "default": "estudiante"
           }
         },
         "type": "object",
@@ -668,6 +838,34 @@
           "identity_checked"
         ],
         "title": "Delivery"
+      },
+      "DeliveryCertificate": {
+        "properties": {
+          "content": {
+            "type": "string",
+            "maxLength": 1000000,
+            "minLength": 1,
+            "title": "Content"
+          },
+          "file_name": {
+            "type": "string",
+            "maxLength": 180,
+            "minLength": 1,
+            "title": "File Name"
+          },
+          "media_type": {
+            "type": "string",
+            "const": "application/pdf",
+            "title": "Media Type",
+            "default": "application/pdf"
+          }
+        },
+        "type": "object",
+        "required": [
+          "content",
+          "file_name"
+        ],
+        "title": "DeliveryCertificate"
       },
       "HTTPValidationError": {
         "properties": {
@@ -715,6 +913,13 @@
             "type": "string",
             "format": "date-time",
             "title": "Starts At"
+          },
+          "duration_minutes": {
+            "type": "integer",
+            "maximum": 240.0,
+            "minimum": 15.0,
+            "title": "Duration Minutes",
+            "default": 60
           }
         },
         "type": "object",

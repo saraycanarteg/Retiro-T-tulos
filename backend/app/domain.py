@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from hashlib import sha256
 from threading import RLock
 from uuid import uuid4
+from datetime import date
 
 
 def uid():
@@ -19,6 +20,8 @@ class Case:
     reason: str = ""
     documents: list = field(default_factory=list)
     appointment: str | None = None
+    recipient: str | None = None
+    delivery_certificate: dict | None = None
     history: list = field(default_factory=list)
 
 
@@ -27,6 +30,7 @@ class Store:
     def __init__(self):
         self.cases = {}
         self.slots = {}
+        self.closures = {}
         self.lock = RLock()
 
     def event(self, case, actor, action, **details):

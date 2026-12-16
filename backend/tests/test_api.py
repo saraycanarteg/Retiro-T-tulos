@@ -1,5 +1,6 @@
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from hashlib import sha256
+from zoneinfo import ZoneInfo
 
 import pytest
 from fastapi.testclient import TestClient
@@ -55,7 +56,10 @@ def test_hash_and_external_access(client):
 
 def test_booking_and_delivery(client):
     url = ready(client)
-    future = (datetime.now(timezone.utc) + timedelta(days=2)).isoformat()
+    local_day = datetime.now(ZoneInfo("America/Guayaquil")).date() + timedelta(days=1)
+    while local_day.weekday() >= 5:
+        local_day += timedelta(days=1)
+    future = datetime.combine(local_day, time(10, 0), ZoneInfo("America/Guayaquil")).isoformat()
     for slot in ("s1", "s2"):
         assert client.post("/slots", json={"id": slot, "site": "UAR", "starts_at": future}, headers=headers("uar")).status_code == 201
     assert client.post(url + "/appointment", json={"slot_id": "s1"}, headers=headers("estudiante")).status_code == 200
@@ -64,4 +68,57 @@ def test_booking_and_delivery(client):
     assert client.post(url + "/deliver", json={"identity_checked": False}, headers=headers("uar")).status_code == 409
     assert client.post(url + "/deliver", json={"identity_checked": True}, headers=headers("uar")).status_code == 200
     assert client.post(url + "/deliver", json={"identity_checked": True}, headers=headers("uar")).status_code == 409
+
+
+def test_schedule_rejects_out_of_hours_weekends_and_national_holidays(client):
+    uar = headers("uar")
+    cases = [
+        ("too-early", datetime(2027, 1, 4, 6, 30, tzinfo=ZoneInfo("America/Guayaquil"))),
+        ("too-late", datetime(2027, 1, 4, 15, 30, tzinfo=ZoneInfo("America/Guayaquil"))),
+        ("weekend", datetime(2027, 1, 2, 10, 0, tzinfo=ZoneInfo("America/Guayaquil"))),
+        ("holiday", datetime(2027, 1, 1, 10, 0, tzinfo=ZoneInfo("America/Guayaquil"))),
+    ]
+    for slot_id, starts_at in cases:
+        response = client.post("/slots", json={
+            "id": slot_id, "site": "UAR", "starts_at": starts_at.isoformat()
+        }, headers=uar)
+        assert response.status_code == 422
+
+
+def test_local_closure_blocks_slot(client):
+    uar = headers("uar")
+    closed_day = date.today() + timedelta(days=1)
+    assert client.post("/calendar/closures", json={
+        "day": closed_day.isoformat(), "site": "UAR", "reason": "Feriado local"
+    }, headers=uar).status_code == 201
+    starts_at = datetime.combine(closed_day, time(10, 0), ZoneInfo("America/Guayaquil"))
+    response = client.post("/slots", json={
+        "id": "closed", "site": "UAR", "starts_at": starts_at.isoformat()
+    }, headers=uar)
+    assert response.status_code == 422
+
+
+def test_family_delivery_requires_uar_certificate_upload(client):
+    url = ready(client)
+    starts_at = datetime.now(ZoneInfo("America/Guayaquil")).replace(
+        hour=10, minute=0, second=0, microsecond=0
+    ) + timedelta(days=2)
+    while starts_at.weekday() >= 5:
+        starts_at += timedelta(days=1)
+    assert client.post("/slots", json={
+        "id": "family", "site": "UAR", "starts_at": starts_at.isoformat()
+    }, headers=headers("uar")).status_code == 201
+    assert client.post(url + "/appointment", json={"slot_id": "family"},
+                       headers=headers("estudiante")).status_code == 200
+    delivery = client.post(url + "/deliver", json={
+        "identity_checked": True, "recipient": "familiar"
+    }, headers=headers("uar"))
+    assert delivery.status_code == 200
+    assert delivery.json()["state"] == "PENDIENTE_CONSTANCIA_ENTREGA"
+    cert = {"content": "constancia ficticia", "file_name": "constancia.pdf"}
+    denied = client.post(url + "/delivery-certificate", json=cert, headers=headers("estudiante"))
+    assert denied.status_code == 403
+    uploaded = client.post(url + "/delivery-certificate", json=cert, headers=headers("uar"))
+    assert uploaded.status_code == 201
+    assert uploaded.json()["state"] == "ENTREGADO"
 

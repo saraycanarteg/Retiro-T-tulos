@@ -6,11 +6,11 @@ Todos empiezan en paralelo. Cada persona sigue su fila y usa datos simulados mie
 
 | Integrante | Primero | Después | Al final |
 |---|---|---|---|
-| Alexander | Crear API y estados | Implementar trámite y cargas | Integrar avisos, citas y entrega |
-| Carlos | Crear base de datos | Implementar permisos y auditoría | Controlar cupos y probar restauración |
-| Saray | Diseñar pantallas | Crear portal y panel UAR con datos simulados | Conectar API y probar interfaz |
+| Alexander | Crear API y estados | Implementar reglas de citas, representación y registro de entrega | Integrar avisos y carga UAR del certificado de entrega |
+| Carlos | Crear base de datos | Implementar permisos, auditoría y calendario de feriados | Guardar citas y pruebas de calendario, probar restauración |
+| Saray | Diseñar pantallas | Crear agenda y mostrar las dos instrucciones de retiro | Probar instrucciones y selección del receptor en UAR |
 | Stiven | Preparar SHA-256 | Verificar firmas y perfiles | Probar agilidad y reunir evidencias |
-| Lazo | Preparar VM Windows y Network Notepad | Dibujar red y preparar pruebas de integración | Actualizar diagrama, ejecutar pruebas y preparar explicación |
+| Lazo | Preparar VM Windows y Network Notepad | Dibujar red y preparar pruebas de integración | Probar feriados, horario, entrega por representante y carga del comprobante |
 
 Alexander y Carlos comparten contratos y ejemplos al inicio. Saray y Stiven trabajan con simulaciones. Lazo usa la arquitectura propuesta. Cada integrante avisa al equipo al pasar sus pruebas.
 
@@ -38,7 +38,7 @@ Fijar versiones compatibles en archivos de dependencias al iniciar. Network Note
 | A1 | Crear estructura, API de salud y contrato OpenAPI con ejemplos independientes | Arranque limpio y consulta de salud | API responde y contrato documenta entradas, salidas y errores |
 | A2 | Implementar solicitud, revisión curricular y UAR con repositorio en memoria; sustituirlo por PostgreSQL al integrar | Solicitud válida, impedimento y transición inválida | Solo avanza con requisitos y permisos válidos |
 | A3 | Integrar carga UAR y adaptador externo de depósito sin lectura | Director intenta cargar; externo intenta descargar; carga duplicada | Acciones prohibidas rechazadas y duplicado no crea otra versión |
-| A4 | Integrar verificador de Stiven y agenda, avisos y entrega | Firma inválida, aviso duplicado y entrega sin identidad | No hay aviso sin verificación y confirmación UAR; entrega única y trazable |
+| A4 | Integrar verificador, reglas de agenda y autorización de representante | Firma inválida, turno fuera de horario, entrega a representante no registrado | No hay aviso sin verificación; entrega con identidad cotejada y comprobante UAR si retira un representante |
 
 ### Carlos — Datos, autorización y consistencia
 
@@ -46,7 +46,7 @@ Fijar versiones compatibles en archivos de dependencias al iniciar. Network Note
 |---|---|---|---|
 | C1 | Diseñar entidades, estados y permisos a partir del plan y compartir propuesta con Alexander | Revisar relaciones y ejecutar migraciones en base vacía | Esquema reproducible con claves y restricciones |
 | C2 | Implementar autorización por rol y expediente y bitácora | Probar estudiante ajeno, director y UAR | Acceso limitado por acción y expediente; eventos atribuidos |
-| C3 | Implementar cupos e historial de citas en transacciones | Dos reservas simultáneas, feriados y reagendamiento | Una sola reserva por último cupo; historial conserva motivo y actor |
+| C3 | Implementar cupos, calendario anual de feriados y horario de atención | Probar feriado, sede, zona horaria, límites 07:00 y 16:00, concurrencia | No ofrece feriados ni horas fuera del horario; conserva cita y reagendamiento |
 | C4 | Preparar respaldo y restauración de prueba | Restaurar en base aislada y comparar registros | Datos sintéticos y relaciones recuperados correctamente |
 
 ### Saray — Interfaz y experiencia
@@ -55,8 +55,8 @@ Fijar versiones compatibles en archivos de dependencias al iniciar. Network Note
 |---|---|---|---|
 | S1 | Diseñar pantallas tras acordar estados con Alexander | Recorrer solicitud, impedimento y revisión con datos simulados | Cada estado tiene mensaje y acción coherentes |
 | S2 | Crear portal estudiante y panel UAR usando contrato publicado | Validar formularios, errores y permisos visuales | Pantallas muestran solo acciones habilitadas; errores comprensibles |
-| S3 | Conectar API y construir agenda y reagendamiento | Reservar, reagendar como estudiante y UAR, omitir motivo | Motivo obligatorio y confirmación con fecha y hora |
-| S4 | Validar copia provisional y accesibilidad básica | Revisar marca de agua, teclado y estado legalizado | Copia marcada antes de legalizar; después solo carrera y fecha |
+| S3 | Conectar API y construir agenda con opción de retiro personal o por familiar | Reservar/reagendar y comprobar los dos mensajes informativos | Solo muestra horas disponibles y ambos mensajes; no recopila datos del familiar |
+| S4 | Validar copia provisional, accesibilidad e instrucciones de retiro | Revisar marca, teclado y textos para retiro personal/familiar | Copia marcada antes de legalizar; el portal no solicita copias de cédula |
 
 ### Stiven — Verificación y agilidad criptográfica
 
@@ -73,7 +73,7 @@ Fijar versiones compatibles en archivos de dependencias al iniciar. Network Note
 |---|---|---|---|
 | L1 | Preparar VM Windows y Network Notepad | Abrir, guardar y reabrir diagrama | VM y herramienta funcionan |
 | L2 | Dibujar red con componentes y límites de confianza | Comparar conexiones con arquitectura | Archivo editable e imagen legibles |
-| L3 | Preparar pruebas de integración con datos ficticios | Ejecutar recorrido simulado y casos de error | Casos repetibles con resultados registrados |
+| L3 | Preparar pruebas de integración con datos ficticios | Probar feriados, horario, retiro personal/familiar y carga UAR | Casos repetibles con resultados registrados |
 | L4 | Actualizar red y ejecutar integración real | Solicitud hasta retiro y fallo de verificación | Evidencia del flujo y diagrama actualizado |
 
 ## 1. Objetivo y alcance
@@ -112,8 +112,8 @@ La autorización se aplicará en el servidor por rol, expediente, acción y esta
 6. SENESCYT deposita resolución/documento firmado. Desde la recepción de la versión legalizada, ocultar la copia provisional al estudiante y mostrar carrera y fecha de emisión.
 7. El sistema verifica automáticamente hash, firma, emisor y vínculo con expediente. Si falla, bloquear avance, registrar incidencia y solicitar nueva carga.
 8. UAR confirma título listo. Solo entonces se envía aviso sin adjuntos.
-9. Estudiante elige sede, día y hora entre cupos disponibles. Estudiante o UAR pueden reagendar indicando motivo obligatorio. Registrar fecha anterior, nueva fecha, actor y motivo.
-10. UAR verifica identidad presencial, registra entrega física y comprobante. Impedir una segunda entrega.
+9. El estudiante elige sede, día y hora entre los cupos disponibles. La agenda ofrece solo horarios configurados de 07:00 a 16:00, en la zona horaria de la sede, y bloquea fines de semana no laborables, feriados nacionales y locales y cierres institucionales. Estudiante o UAR pueden reagendar con motivo obligatorio. Registrar actor, motivo y fechas anterior y nueva.
+10. Al agendar, mostrar al estudiante ambos mensajes informativos: «Si retiras el título personalmente, lleva tu cédula» y «Si lo retirará un familiar, debe llevar una autorización firmada y copias de las cédulas del estudiante y del familiar». No pedir datos ni documentos del familiar en la cita. En la entrega, la UAR verifica los documentos según la política aprobada y registra quién recibió el título. Si el receptor es un familiar, UAR carga el acta o comprobante de entrega. Impedir una segunda entrega.
 
 Los estados y transiciones se validarán en el servidor. Los eventos duplicados no deben duplicar emisiones, avisos ni entregas. Definir transiciones de corrección sin borrar historial.
 
@@ -128,7 +128,8 @@ El stack del prototipo queda definido como FastAPI, React con TypeScript, Postgr
 - Evaluación curricular y revisión UAR con actor, fecha, resultado y motivo.
 - Documento con tipo, versión, ubicación privada, hash, emisor y resultado de firma.
 - Lote de nómina y registro de conciliación.
-- Sede, horario, cupo, cita e historial de reagendamiento.
+- Sede, horario, cupo, calendario versionado de feriados y cierres, cita e historial de reagendamiento.
+- Cita y constancia de entrega, con el tipo real de receptor y acceso restringido. No almacenar datos del familiar al agendar.
 - Entrega, notificación y evento de auditoría.
 - Perfil criptográfico versionado y registro de verificación.
 
@@ -172,8 +173,47 @@ Seguir el reparto inicial. Usar datos simulados hasta disponer de los componente
 | Dos reservas del mismo cupo | Solo una se confirma | Carlos |
 | Reagendar sin motivo | Rechazado para ambos roles | Saray |
 | Entrega sin verificar identidad | Bloqueada | Alexander |
+| Retiro por familiar sin autorización firmada | Bloqueado | Alexander |
+| El portal solicita copias de cédulas | No las solicita ni almacena | Saray y Carlos |
+| UAR registra retiro por representante | Solo UAR carga la constancia | Alexander |
+| Reserva en feriado o fuera de 07:00–16:00 | Rechazada por API | Carlos y Alexander |
+| Feriado local de la sede | No se ofrecen cupos | Carlos |
 | Cambio de perfil criptográfico | Flujo continúa con perfil permitido | Stiven |
 | Restauración de respaldo | Expedientes de prueba recuperados | Carlos |
+
+
+## Agenda, feriados y jornada
+
+- Las citas se limitan a 07:00–16:00, hora local de la sede. El turno completo debe terminar hasta las 16:00. La UAR configura duración de turnos y días de atención.
+- Bloquear feriados nacionales, feriados locales de la provincia o cantón de la sede, fines de semana no laborables, cierres institucionales y horas ya ocupadas.
+- Mantener un calendario versionado por año y sede. Incluir feriados nacionales y traslados publicados oficialmente. Permitir registrar cierres extraordinarios y feriados locales con fuente, alcance geográfico, vigencia y responsable.
+- Validar la disponibilidad en el backend y reservar el cupo dentro de una transacción para evitar duplicados.
+- El calendario oficial nacional 2025–2030 publicado por el Ministerio de Producción incluye para 2027: 1 de enero, 8 y 9 de febrero, 26 de marzo, 30 de abril, 24 de mayo, 9 de agosto, 8 de octubre, 1 y 2 de noviembre y 25 de diciembre. Revisar decretos posteriores antes de abrir cupos, pues pueden añadir traslados o suspensiones. Los feriados locales dependen de la sede y se mantienen aparte.
+- Fuentes: [Calendario oficial de feriados nacionales 2025–2030](https://www.produccion.gob.ec/wp-content/uploads/2026/11/Calendario-feriados-nacionales-2025-2030-1.pdf) y [Código del Trabajo, artículo 65](https://www.trabajo.gob.ec/wp-content/uploads/2024/01/CODIGO_DEL_TRABAJO-CT.pdf).
+
+## Retiro por representante y comprobante UAR
+
+Para reducir los datos personales guardados, el portal no pregunta quién será el receptor y no solicita ni conserva datos o imágenes de documentos del familiar. Al tomar el turno, el estudiante ve los dos mensajes siguientes. En el retiro, la UAR verifica la documentación que corresponda y registra el tipo de receptor. ESPE debe aprobar la política de verificación, archivo y devolución de los documentos físicos.
+
+Mensajes mostrados al confirmar la cita:
+
+1. Retiro personal: «Para retirar tu título, lleva tu cédula original».
+2. Retiro por representante: «Si lo retirará un familiar, debe llevar una autorización firmada y copias de las cédulas del estudiante y del familiar. La UAR verificará los documentos antes de entregar el título».
+
+Después de completar un retiro por representante, la UAR tendrá una acción para cargar al expediente el acta o comprobante institucional de entrega firmado o certificado. Solo UAR puede cargarlo. Validar formato y tamaño, guardar en almacenamiento privado, calcular SHA-256 y registrar actor, fecha, tipo de documento, hash, expediente y cita. El acceso de descarga seguirá la política institucional. No adjuntar copias de cédulas al archivo salvo que ESPE lo exija y apruebe.
+
+| Prueba | Criterio de aceptación | Responsable |
+|---|---|---|
+| Retiro personal seleccionado | Se muestra solo la instrucción de llevar cédula original | Saray |
+| Al agendar cita | Se muestran ambos mensajes y no se piden datos del familiar | Saray |
+| Retiro por familiar sin autorización | La UAR bloquea la entrega | Alexander |
+| Falta autorización o cotejo de identidad | Entrega bloqueada y motivo registrado | Alexander |
+| Retiro por representante completado | UAR carga constancia vinculada al expediente y queda auditada | Alexander y Carlos |
+| Director o estudiante intenta cargar constancia UAR | API deniega la carga | Alexander y Carlos |
+| Comprobante con formato no permitido | Se rechaza y no se marca como entregado | Alexander y Stiven |
+| Feriado o cierre de sede | No aparecen cupos y la API rechaza reserva manipulada | Carlos y Lazo |
+| Hora fuera de 07:00–16:00 | La API rechaza la reserva | Carlos y Lazo |
+| Actualización de calendario | Se conserva versión, fuente y responsable del cambio | Carlos |
 
 ## 10. Entregables
 - Código fuente, migraciones y datos sintéticos.
@@ -184,7 +224,7 @@ Seguir el reparto inicial. Usar datos simulados hasta disponer de los componente
 - Diapositivas y ZIP con programa y presentación.
 
 ## 11. Decisiones pendientes
-Confirmar con ESPE y SENESCYT formatos oficiales, alcance de SNIESE, cadena de confianza y revocación, política de conservación, verificación presencial y capacidad de agenda. Para la demostración usar una autoridad de prueba claramente identificada y documentos ficticios. La aprobación del prototipo no acredita validez legal ni autorización de producción.
+Confirmar con ESPE y SENESCYT formatos oficiales, alcance de SNIESE, cadena de confianza y revocación, política de conservación, verificación presencial, autorización y documentos para representantes, tratamiento de copias físicas, capacidad de agenda y calendario por sede. Para la demostración usar una autoridad de prueba claramente identificada y documentos ficticios. La aprobación del prototipo no acredita validez legal ni autorización de producción.
 
 
 
@@ -282,4 +322,3 @@ Los tratamientos T-01 y T-10 empiezan con el inventario de Carlos y la revisión
 ### Entrega y revisión
 
 Cada integrante sube su rama y adjunta resultados de pruebas. Otro integrante revisa antes de integrar en develop. Lazo verifica el recorrido completo y actualiza el diagrama obligatorio en Network Notepad dentro de la VM Windows. El ZIP final incluye código, instrucciones, diagramas editables, evidencias y diapositivas.
-
