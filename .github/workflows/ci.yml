@@ -13,7 +13,7 @@ jobs:
     name: Unit tests (sin PostgreSQL) + OpenAPI
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -35,8 +35,28 @@ jobs:
           print(f"OpenAPI v{live['info']['version']} OK — paths: {len(live['paths'])}")
           PY
 
+  frontend:
+    name: Frontend build y auditoría npm
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+      - name: Audit npm dependencies
+        working-directory: frontend
+        run: npm audit --audit-level=high
+      - name: Typecheck and build
+        working-directory: frontend
+        run: npm run build
+
   integration:
-    name: Integración con PostgreSQL 16
+    name: Integración PostgreSQL 16 + S3 SigV4
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -60,17 +80,68 @@ jobs:
       # Usa pg_dump/pg_restore de postgres:16-alpine y evita desajustes con el cliente del runner.
       ESPE_BACKUP_USE_DOCKER: "1"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - name: Install dependencies
         run: "pip install --only-binary :all: --require-hashes -r backend/requirements-lock.txt"
+      - name: Start ephemeral S3 service (SeaweedFS)
+        run: |
+          ak="$(openssl rand -hex 12)"
+          sk="$(openssl rand -hex 24)"
+          echo "::add-mask::$ak"
+          echo "::add-mask::$sk"
+          {
+            echo "TEST_S3_ENDPOINT=http://127.0.0.1:9009"
+            echo "TEST_S3_ACCESS_KEY=$ak"
+            echo "TEST_S3_SECRET_KEY=$sk"
+            echo "TEST_S3_BUCKET=retiro-titulos-ci"
+          } >> "$GITHUB_ENV"
+          docker run -d --name ci-s3 \
+            -e "S3_ACCESS_KEY=$ak" \
+            -e "S3_SECRET_KEY=$sk" \
+            -p 127.0.0.1:9009:8333 \
+            -v "$PWD/infra/seaweedfs/entrypoint.sh:/etc/seaweedfs/entrypoint.sh:ro" \
+            --entrypoint sh \
+            chrislusf/seaweedfs:latest /etc/seaweedfs/entrypoint.sh
+          for _ in $(seq 1 30); do
+            if curl -s -o /dev/null http://127.0.0.1:9009/ 2>/dev/null; then
+              exit 0
+            fi
+            sleep 0.5
+          done
+          docker logs ci-s3
+          exit 1
       - name: Migraciones y verificación de esquema
         working-directory: backend
         run: |
           alembic upgrade head
           alembic check
-      - name: Pytest completo con PostgreSQL
+      - name: Pytest completo con PostgreSQL y S3
         working-directory: backend
         run: python -m pytest -q
+      - name: Detener servicio S3 efímero
+        if: always()
+        run: docker rm -f ci-s3 >/dev/null 2>&1 || true
+
+  security:
+    name: Seguridad (Gitleaks + Trivy)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - name: Detección de secretos (Gitleaks)
+        uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Escaneo de vulnerabilidades y configuraciones (Trivy)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          format: table
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
