@@ -25,6 +25,7 @@ TABLES = (
     "agenda.sedes",
     "expedientes.revisiones",
     "expedientes.documentos",
+    "expedientes.perfiles_criptograficos",
     "identidad.sesiones",
     "identidad.roles_asignados",
     "expedientes.expedientes",

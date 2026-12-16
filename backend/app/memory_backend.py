@@ -7,12 +7,22 @@ from __future__ import annotations
 
 from datetime import date, datetime, time, timedelta, timezone
 from hashlib import sha256
+import os
 from typing import Any
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException, Request
 
 from .domain import Case, Store, demo_verify, uid
+from .modules.almacenamiento.storage import (
+    DocumentStorage,
+    StorageError,
+    StorageNotFoundError,
+    build_storage_from_env,
+    build_storage_key,
+)
+from .modules.cripto.profiles import CryptoProfile
+from .modules.cripto.verifier import SignatureBundle, verify_document_signature
 from .modules.identidad.authz import ROLES, Actor
 
 ECUADOR = ZoneInfo("America/Guayaquil")
@@ -36,9 +46,22 @@ USER_HEADER = "x-demo-user"
 class MemoryBackend:
     kind = "memory"
 
-    def __init__(self, store: Store):
+    def __init__(
+        self,
+        store: Store,
+        *,
+        storage: DocumentStorage | None = None,
+        require_pki: bool | None = None,
+    ):
         self.store = store
         self.career_directors: dict[str, str] = {}
+        self.storage = storage or build_storage_from_env()
+        self.require_pki = (
+            os.getenv("ESPE_REQUIRE_PKI_VERIFICATION", "0") == "1"
+            if require_pki is None
+            else bool(require_pki)
+        )
+        self.crypto_profiles: dict[str, dict[str, Any]] = {}
 
     # --- autenticación ---
     def authenticate(self, request: Request) -> Actor:
@@ -169,7 +192,8 @@ class MemoryBackend:
             raise HTTPException(403, "Carga no autorizada")
         if (user.rol == "senescyt") != (data.kind == "resolucion"):
             raise HTTPException(403, "Tipo de documento no autorizado")
-        content = data.content.encode("utf-8")
+        content = data.raw_bytes()
+        expected_scope = "SENESCYT_MINEDEC" if data.kind == "resolucion" else "UREG"
         with self.store.lock:
             case = self.store.cases.get(case_id)
             if not case:
@@ -182,16 +206,228 @@ class MemoryBackend:
                 for d in case.documents
             ):
                 raise HTTPException(409, "Documento duplicado")
-            if data.kind == "resolucion":
+
+            verification_dict: dict[str, Any] | None = None
+            verification_status = "NO_APLICA"
+            is_demo = True
+
+            if data.signature_bundle is not None:
+                is_demo = False
+                entry = self.crypto_profiles.get(data.signature_bundle.profile_id)
+                if entry is None:
+                    self.store.event(
+                        case, user.id, "verificacion_fallida",
+                        kind=data.kind, reason="Perfil criptográfico inexistente",
+                    )
+                    raise HTTPException(422, "Perfil criptográfico inexistente")
+                profile = CryptoProfile.model_validate(entry["definition"])
+                result = verify_document_signature(
+                    case_id=case.id,
+                    kind=data.kind,
+                    content_bytes=content,
+                    bundle=data.signature_bundle,
+                    profile=profile,
+                    expected_role_scope=expected_scope,
+                    is_historical=False,
+                )
+                verification_dict = result.to_dict()
+                verification_status = result.status
+                if result.status == "FALLIDA":
+                    self.store.event(
+                        case, user.id, "verificacion_fallida",
+                        kind=data.kind, profile_id=result.profile_id, reason=result.reason,
+                    )
+                    raise HTTPException(422, result.reason)
+            elif data.kind == "resolucion":
+                if self.require_pki:
+                    raise HTTPException(
+                        422,
+                        "La resolución requiere firma criptográfica verificable bajo el perfil activo",
+                    )
                 if not demo_verify(doc, data.expected_hash):
                     raise HTTPException(422, "Hash no coincide")
-            case.documents.append(doc)
-            if data.kind == "resolucion":
-                case.state = "PENDIENTE_CONFIRMACION_DEMO"
-            self.store.event(
-                case, user.id, "deposito", kind=data.kind, document_id=doc["id"]
+                verification_status = "VALIDA"
+
+            version = sum(1 for d in case.documents if d["kind"] == data.kind) + 1
+            storage_key = build_storage_key(
+                case.id, data.kind, version, doc["sha256"], data.media_type
             )
-            return {"document": doc, "state": case.state, "demo": True}
+            self.storage.put_bytes(storage_key, content, data.media_type)
+
+            doc["storage_key"] = storage_key
+            doc["file_name"] = data.file_name or f"{data.kind}-v{version}.pdf"
+            doc["media_type"] = data.media_type
+            doc["verification_status"] = verification_status
+            if verification_dict is not None:
+                doc["verification"] = verification_dict
+                doc["signature_bundle"] = data.signature_bundle.model_dump()
+
+            case.documents.append(doc)
+            if data.kind == "resolucion" and verification_status == "VALIDA":
+                case.state = "PENDIENTE_CONFIRMACION_DEMO"
+            event_type = (
+                "verificacion_pendiente_revocacion"
+                if verification_status == "PENDIENTE_REVOCACION"
+                else "deposito"
+            )
+            self.store.event(
+                case,
+                user.id,
+                event_type,
+                kind=data.kind,
+                document_id=doc["id"],
+                verification_status=verification_status,
+            )
+            response: dict[str, Any] = {
+                "document": {k: v for k, v in doc.items() if k != "signature_bundle"},
+                "state": case.state,
+                "demo": is_demo,
+            }
+            if verification_dict is not None:
+                response["verification"] = verification_dict
+            return response
+
+    def verify_stored_document(
+        self, user: Actor, case_id: str, document_id: str
+    ) -> dict[str, Any]:
+        self._require(user, "uar")
+        with self.store.lock:
+            case = self._find(case_id, user)
+            doc = next((d for d in case.documents if d["id"] == document_id), None)
+            if doc is None:
+                raise HTTPException(404, "Documento inexistente")
+            raw_bundle = doc.get("signature_bundle")
+            if not raw_bundle:
+                raise HTTPException(409, "El documento no posee firma criptográfica registrada")
+            bundle = SignatureBundle.model_validate(raw_bundle)
+            entry = self.crypto_profiles.get(bundle.profile_id)
+            if entry is None:
+                raise HTTPException(404, "Perfil criptográfico histórico inexistente")
+            profile = CryptoProfile.model_validate(entry["definition"])
+            try:
+                content = self.storage.get_bytes(doc["storage_key"], expected_sha256=doc["sha256"])
+            except StorageError as exc:
+                raise HTTPException(500, str(exc)) from exc
+            expected_scope = "SENESCYT_MINEDEC" if doc["kind"] == "resolucion" else "UREG"
+            result = verify_document_signature(
+                case_id=case.id,
+                kind=doc["kind"],
+                content_bytes=content,
+                bundle=bundle,
+                profile=profile,
+                expected_role_scope=expected_scope,
+                is_historical=True,
+            )
+            return {
+                "document_id": document_id,
+                "profile_status": profile.status,
+                "historical_read": True,
+                "verification": result.to_dict(),
+            }
+
+    def download_document(
+        self, user: Actor, case_id: str, document_id: str
+    ) -> tuple[bytes, str, str, str]:
+        self._require(user, "uar")
+        with self.store.lock:
+            case = self._find(case_id, user)
+            candidates = list(case.documents)
+            if case.delivery_certificate:
+                candidates.append(case.delivery_certificate)
+            doc = next((d for d in candidates if d["id"] == document_id), None)
+            if doc is None or not doc.get("storage_key"):
+                raise HTTPException(404, "Documento inexistente")
+            try:
+                content = self.storage.get_bytes(doc["storage_key"], expected_sha256=doc["sha256"])
+            except StorageNotFoundError as exc:
+                raise HTTPException(404, "Archivo no encontrado en almacenamiento") from exc
+            except StorageError as exc:
+                raise HTTPException(500, str(exc)) from exc
+            return (
+                content,
+                doc.get("media_type", "application/pdf"),
+                doc.get("file_name", f"{document_id}.bin"),
+                doc["sha256"],
+            )
+
+    def list_crypto_profiles(self, user: Actor) -> list[dict[str, Any]]:
+        self._require(user, "uar")
+        with self.store.lock:
+            return [
+                {
+                    "profile_id": pid,
+                    "version": entry["definition"]["version"],
+                    "status": entry["definition"]["status"],
+                    "created_by": entry["created_by"],
+                    "approved_by": entry["approved_by"],
+                    "definition": entry["definition"],
+                }
+                for pid, entry in self.crypto_profiles.items()
+            ]
+
+    def create_crypto_profile(self, user: Actor, data: CryptoProfile) -> dict[str, Any]:
+        self._require(user, "uar")
+        with self.store.lock:
+            if data.profile_id in self.crypto_profiles:
+                raise HTTPException(409, "El perfil criptográfico ya existe")
+            definition = data.model_dump(mode="json")
+            definition["status"] = "draft"
+            self.crypto_profiles[data.profile_id] = {
+                "definition": definition,
+                "created_by": user.id,
+                "approved_by": None,
+            }
+            return {
+                "profile_id": data.profile_id,
+                "version": data.version,
+                "status": "draft",
+                "created_by": user.id,
+                "approved_by": None,
+                "definition": definition,
+            }
+
+    def activate_crypto_profile(self, user: Actor, profile_id: str) -> dict[str, Any]:
+        self._require(user, "uar")
+        with self.store.lock:
+            entry = self.crypto_profiles.get(profile_id)
+            if entry is None:
+                raise HTTPException(404, "Perfil criptográfico inexistente")
+            status = entry["definition"]["status"]
+            if status == "revoked":
+                raise HTTPException(409, "No se puede activar un perfil revocado")
+            if entry["created_by"] == user.id:
+                raise HTTPException(
+                    409, "La activación requiere aprobación dual (un segundo actor UAR)"
+                )
+            for other_id, other in self.crypto_profiles.items():
+                if other_id != profile_id and other["definition"]["status"] == "active":
+                    other["definition"]["status"] = "deprecated"
+            entry["definition"]["status"] = "active"
+            entry["approved_by"] = user.id
+            return {
+                "profile_id": profile_id,
+                "version": entry["definition"]["version"],
+                "status": "active",
+                "created_by": entry["created_by"],
+                "approved_by": user.id,
+                "definition": entry["definition"],
+            }
+
+    def revoke_crypto_profile(self, user: Actor, profile_id: str) -> dict[str, Any]:
+        self._require(user, "uar")
+        with self.store.lock:
+            entry = self.crypto_profiles.get(profile_id)
+            if entry is None:
+                raise HTTPException(404, "Perfil criptográfico inexistente")
+            entry["definition"]["status"] = "revoked"
+            return {
+                "profile_id": profile_id,
+                "version": entry["definition"]["version"],
+                "status": "revoked",
+                "created_by": entry["created_by"],
+                "approved_by": entry["approved_by"],
+                "definition": entry["definition"],
+            }
 
     def confirm(self, user: Actor, case_id: str) -> dict[str, Any]:
         self._require(user, "uar")
@@ -343,8 +579,13 @@ class MemoryBackend:
                 raise HTTPException(
                     409, "La constancia solo se carga tras un retiro por familiar"
                 )
-            content = data.content.encode("utf-8")
+            content = data.raw_bytes()
             certificate = self.store.document(content, "constancia_entrega")
+            storage_key = build_storage_key(
+                case.id, "constancia_entrega", 1, certificate["sha256"], data.media_type
+            )
+            self.storage.put_bytes(storage_key, content, data.media_type)
+            certificate["storage_key"] = storage_key
             certificate["file_name"] = data.file_name
             certificate["media_type"] = data.media_type
             case.delivery_certificate = certificate

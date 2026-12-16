@@ -4,6 +4,7 @@
 o `RETIRO_DB_URL=...` construye la misma API sobre PostgreSQL con sesiones, RBAC,
 auditoría, calendario versionado y agenda (C6).
 """
+import base64
 import os
 from datetime import date, datetime, time
 from typing import Annotated, Literal
@@ -16,6 +17,9 @@ from pydantic import AliasChoices, BaseModel, Field, field_validator, model_vali
 
 from .domain import Store
 from .memory_backend import MemoryBackend
+from .modules.almacenamiento.storage import DocumentStorage
+from .modules.cripto.profiles import CryptoProfile
+from .modules.cripto.verifier import SignatureBundle
 from .modules.identidad.authz import Actor
 from .pg_backend import COOKIE_NAME, PostgresBackend
 
@@ -50,8 +54,30 @@ class Decision(BaseModel):
 
 class Upload(BaseModel):
     kind: Literal["certificado", "libro", "acta", "nomina", "resolucion"]
-    content: str = Field(min_length=1, max_length=1000000)
+    content: str | None = Field(default=None, min_length=1, max_length=1000000)
+    content_base64: str | None = Field(default=None, min_length=1, max_length=4000000)
+    file_name: str = Field(default="", max_length=180)
+    media_type: Literal["application/pdf", "text/plain"] = "text/plain"
     expected_hash: str = Field(default="", max_length=64)
+    signature_bundle: SignatureBundle | None = None
+
+    @model_validator(mode="after")
+    def validar_contenido(self) -> "Upload":
+        if self.content is None and self.content_base64 is None:
+            raise ValueError("Debe enviar content o content_base64")
+        if self.content_base64 is not None:
+            try:
+                decoded = base64.b64decode(self.content_base64, validate=True)
+            except Exception as exc:
+                raise ValueError("content_base64 inválido") from exc
+            if not decoded:
+                raise ValueError("content_base64 no puede estar vacío")
+        return self
+
+    def raw_bytes(self) -> bytes:
+        if self.content_base64 is not None:
+            return base64.b64decode(self.content_base64, validate=True)
+        return (self.content or "").encode("utf-8")
 
 
 class Slot(BaseModel):
@@ -127,7 +153,8 @@ class Closure(BaseModel):
 
 
 class DeliveryCertificate(BaseModel):
-    content: str = Field(min_length=1, max_length=1000000)
+    content: str | None = Field(default=None, min_length=1, max_length=1000000)
+    content_base64: str | None = Field(default=None, min_length=1, max_length=4000000)
     file_name: str = Field(min_length=1, max_length=180)
     media_type: Literal["application/pdf"] = "application/pdf"
 
@@ -139,12 +166,22 @@ class DeliveryCertificate(BaseModel):
             raise ValueError("file_name debe terminar en .pdf")
         return value
 
-    @field_validator("content")
-    @classmethod
-    def content_pdf(cls, value: str) -> str:
-        if not value.startswith("%PDF-"):
+    @model_validator(mode="after")
+    def validar_pdf(self) -> "DeliveryCertificate":
+        if self.content is None and self.content_base64 is None:
+            raise ValueError("Debe enviar content o content_base64")
+        raw = self.raw_bytes()
+        if not raw.startswith(b"%PDF-"):
             raise ValueError("La constancia debe ser un PDF válido (%PDF-)")
-        return value
+        return self
+
+    def raw_bytes(self) -> bytes:
+        if self.content_base64 is not None:
+            try:
+                return base64.b64decode(self.content_base64, validate=True)
+            except Exception as exc:
+                raise ValueError("content_base64 inválido") from exc
+        return (self.content or "").encode("utf-8")
 
 
 class LoginRequest(BaseModel):
@@ -249,6 +286,8 @@ def create_app(
     *,
     demo: bool | None = None,
     allow_demo_auth: bool | None = None,
+    storage: DocumentStorage | None = None,
+    require_pki: bool | None = None,
 ):
     effective_url: str | None
     if demo is True:
@@ -279,13 +318,18 @@ def create_app(
             )
 
     backend = (
-        PostgresBackend(effective_url, allow_demo_auth=allow_demo_auth)
+        PostgresBackend(
+            effective_url,
+            allow_demo_auth=allow_demo_auth,
+            storage=storage,
+            require_pki=require_pki,
+        )
         if demo is False
-        else MemoryBackend(store)
+        else MemoryBackend(store, storage=storage, require_pki=require_pki)
     )
     application = FastAPI(
         title="Títulos ESPE — prototipo",
-        version="0.4.2",
+        version="0.5.0",
         description=(
             "API de emisión y retiro de títulos. Con database_url/RETIRO_DB_URL usa "
             "PostgreSQL, sesiones, RBAC, auditoría y agenda; create_app(demo=True) "
@@ -361,6 +405,42 @@ def create_app(
     @application.post("/cases/{case_id}/documents", status_code=201)
     def upload(case_id: str, data: Upload, user: Current):
         return backend.upload_document(user, case_id, data)
+
+    @application.get("/cases/{case_id}/documents/{document_id}/verify")
+    def verify_document(case_id: str, document_id: str, user: Current):
+        return backend.verify_stored_document(user, case_id, document_id)
+
+    @application.get("/cases/{case_id}/documents/{document_id}/download")
+    def download_document(case_id: str, document_id: str, user: Current):
+        raw, media_type, file_name, digest = backend.download_document(
+            user, case_id, document_id
+        )
+        safe_name = (file_name or f"{document_id}.bin").replace('"', "")
+        return Response(
+            content=raw,
+            media_type=media_type,
+            headers={
+                "Content-Disposition": f'attachment; filename="{safe_name}"',
+                "X-Document-SHA256": digest,
+                "Cache-Control": "no-store",
+            },
+        )
+
+    @application.get("/crypto-profiles")
+    def list_crypto_profiles(user: Current):
+        return backend.list_crypto_profiles(user)
+
+    @application.post("/crypto-profiles", status_code=201)
+    def create_crypto_profile(data: CryptoProfile, user: Current):
+        return backend.create_crypto_profile(user, data)
+
+    @application.post("/crypto-profiles/{profile_id}/activate")
+    def activate_crypto_profile(profile_id: str, user: Current):
+        return backend.activate_crypto_profile(user, profile_id)
+
+    @application.post("/crypto-profiles/{profile_id}/revoke")
+    def revoke_crypto_profile(profile_id: str, user: Current):
+        return backend.revoke_crypto_profile(user, profile_id)
 
     @application.post("/cases/{case_id}/confirm")
     def confirm(case_id: str, user: Current):

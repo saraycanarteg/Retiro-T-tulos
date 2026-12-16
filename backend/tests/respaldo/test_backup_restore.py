@@ -32,6 +32,7 @@ def clean_db(db_engine):
                 "agenda.reagendamientos, agenda.citas, agenda.feriados, "
                 "agenda.calendario_versiones, agenda.cierres, agenda.cupos, "
                 "agenda.sedes, expedientes.revisiones, expedientes.documentos, "
+                "expedientes.perfiles_criptograficos, "
                 "identidad.sesiones, identidad.roles_asignados, "
                 "expedientes.expedientes, expedientes.carreras, identidad.usuarios "
                 "RESTART IDENTITY CASCADE"

@@ -122,7 +122,25 @@ ser su dueño (transferencia por el DBA).
 - Rechazo de entrega: `POST /cases/{id}/deliver` con `identity_checked=false` o
   estado inválido registra `entrega_rechazada` con motivo (`reason` opcional) y
   responde `409`. La constancia debe ser un PDF básico (`file_name .pdf` y
-  contenido que empiece con `%PDF-`); el almacenamiento sigue siendo simulado.
+  contenido que empiece con `%PDF-`, en `content` o `content_base64`).
+
+### Verificación criptográfica ágil y almacenamiento (MinIO/S3)
+
+- **Perfiles criptográficos versionados:** `GET/POST /crypto-profiles`,
+  `POST /crypto-profiles/{profile_id}/activate` (aprobación dual obligatoria
+  `creado_por <> aprobado_por`, anti-downgrade y lectura histórica dual) y
+  `POST /crypto-profiles/{profile_id}/revoke`. Rechaza algoritmos obsoletos
+  (`MD5`, `SHA-1`, `RSA-1024`, etc.).
+- **Verificación automática:** al cargar documentos con `signature_bundle` (o
+  siempre que `ESPE_REQUIRE_PKI_VERIFICATION=1`), valida cadena X.509 contra el
+  ancla del perfil (`UREG` o `SENESCYT_MINEDEC`), firma digital (`ECDSA-P256`,
+  `ECDSA-P384`, `RSA-PSS >= 3072`, `Ed25519`) y revocación OCSP/CRL en modo
+  **fail-closed** (`PENDIENTE_REVOCACION` bloquea `/confirm`).
+- **Re-verificación histórica y descarga:** `GET /cases/{id}/documents/{doc_id}/verify`
+  y `GET /cases/{id}/documents/{doc_id}/download` (solo `uar`; valida SHA-256 al leer).
+- **Almacenamiento binario:** local por defecto (`ESPE_STORAGE_DIR`) o MinIO/S3
+  privado con firma `AWS4-HMAC-SHA256` al definir `ESPE_S3_ENDPOINT`,
+  `ESPE_S3_ACCESS_KEY`, `ESPE_S3_SECRET_KEY` y `ESPE_S3_BUCKET`.
 - `POST /cases/{id}/resubmit`: el estudiante reingresa un expediente `DETENIDO` a
   `SOLICITADO` (impedimento curricular) o `CURRICULO_APROBADO` (impedimento UAR)
   sin borrar revisiones ni historial.

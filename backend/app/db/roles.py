@@ -33,6 +33,7 @@ APP_TABLE_PRIVILEGES: dict[str, tuple[str, ...]] = {
     "expedientes.revisiones": ("SELECT", "INSERT"),
     "expedientes.documentos": ("SELECT", "INSERT"),
     "expedientes.entregas": ("SELECT", "INSERT", "UPDATE"),
+    "expedientes.perfiles_criptograficos": ("SELECT", "INSERT", "UPDATE"),
     "agenda.sedes": ("SELECT", "INSERT", "UPDATE"),
     # UPDATE requerido por SELECT ... FOR UPDATE en reservar_cupo.
     "agenda.cupos": ("SELECT", "INSERT", "UPDATE"),
