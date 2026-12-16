@@ -1,0 +1,115 @@
+# Stack completo del prototipo Retiro de Títulos ESPE.
+#
+# Perfiles:
+# - sin perfil (`docker compose up -d`): levanta PostgreSQL 16 + S3 privado para desarrollo local.
+# - `app` (`docker compose --profile app up -d --build`): ejecuta migraciones + roles + seed
+#   y levanta FastAPI (rol espe_app) + frontend React detrás de Nginx en un solo origen.
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: retiro
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?falta en .env (ver .env.example)}
+      POSTGRES_DB: retiro
+      TZ: America/Guayaquil
+    ports:
+      - "127.0.0.1:${PUERTO_DB:-5439}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U retiro -d retiro"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  s3:
+    image: chrislusf/seaweedfs:latest
+    entrypoint: ["sh", "/etc/seaweedfs/entrypoint.sh"]
+    environment:
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:?falta en .env (ver .env.example)}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:?falta en .env (ver .env.example)}
+    ports:
+      - "127.0.0.1:${PUERTO_S3:-9009}:8333"
+    volumes:
+      - ./infra/seaweedfs/entrypoint.sh:/etc/seaweedfs/entrypoint.sh:ro
+      - s3data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 8333"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  init:
+    profiles: ["app"]
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    image: retiro-titulos-backend:local
+    restart: "no"
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_MIGRATION_URL: postgresql+psycopg://retiro:${POSTGRES_PASSWORD:?falta en .env}@db:5432/retiro
+      DATABASE_ADMIN_URL: postgresql+psycopg://retiro:${POSTGRES_PASSWORD:?falta en .env}@db:5432/retiro
+      ESPE_APP_PASSWORD: ${ESPE_APP_PASSWORD:?falta en .env (ver .env.example)}
+      ESPE_APP_URL: postgresql+psycopg://espe_app:${ESPE_APP_PASSWORD:?falta en .env}@db:5432/retiro
+      ESPE_DEMO_PASSWORD: ${ESPE_DEMO_PASSWORD:-}
+      ESPE_SEED_DEMO: ${ESPE_SEED_DEMO:-1}
+    command:
+      - sh
+      - -ec
+      - |
+        alembic upgrade head
+        python /workspace/scripts/db/roles.py
+        python /workspace/scripts/db/verificar_roles.py
+        if [ "$${ESPE_SEED_DEMO}" = "1" ] && [ -n "$${ESPE_DEMO_PASSWORD}" ]; then
+          python /workspace/scripts/db/seed_demo.py
+        fi
+
+  backend:
+    profiles: ["app"]
+    image: retiro-titulos-backend:local
+    pull_policy: never
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      s3:
+        condition: service_healthy
+      init:
+        condition: service_completed_successfully
+    environment:
+      RETIRO_DB_URL: postgresql+psycopg://espe_app:${ESPE_APP_PASSWORD:?falta en .env}@db:5432/retiro
+      ESPE_S3_ENDPOINT: http://s3:8333
+      ESPE_S3_ACCESS_KEY: ${S3_ACCESS_KEY:?falta en .env}
+      ESPE_S3_SECRET_KEY: ${S3_SECRET_KEY:?falta en .env}
+      ESPE_S3_BUCKET: ${ESPE_S3_BUCKET:-retiro-titulos-privado}
+      ESPE_COOKIE_SECURE: ${ESPE_COOKIE_SECURE:-0}
+      ESPE_REQUIRE_PKI_VERIFICATION: ${ESPE_REQUIRE_PKI_VERIFICATION:-0}
+      ESPE_TRUSTED_PROXY: "1"
+      TZ: America/Guayaquil
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+
+  web:
+    profiles: ["app"]
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    image: retiro-titulos-web:local
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${PUERTO_WEB:-8080}:8080"
+
+volumes:
+  pgdata:
+  s3data:

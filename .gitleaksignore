@@ -1,0 +1,5 @@
+# Falsos positivos verificados en historial de commits:
+# 1. Nombre de curva estándar ec.SECP384R1 en laboratorio PKI sintético
+04f385b446a5eff0d3bc4982cc389d5771b2ee5d:backend/app/modules/cripto/pki_lab.py:generic-api-key:53
+# 2. Plantilla vacía .env.example sin credenciales reales
+bfe9c235ab9f891b4cf2e475b3d7159eae1a13be:.env.example:generic-api-key:10

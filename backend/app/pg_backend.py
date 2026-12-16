@@ -7,8 +7,9 @@ dentro de la misma transacción.
 """
 from __future__ import annotations
 
-import os
+import hmac
 import json
+import os
 from datetime import datetime, timezone
 from hashlib import sha256
 from typing import Any
@@ -38,7 +39,16 @@ from .modules.agenda.reservas import (
     listar_cupos_disponibles,
     reservar_cupo,
 )
-from .modules.auditoria.service import append_event
+from .modules.almacenamiento.storage import (
+    DocumentStorage,
+    StorageError,
+    StorageNotFoundError,
+    build_storage_from_env,
+    build_storage_key,
+)
+from .modules.auditoria.service import append_event, verify_audit_chain
+from .modules.cripto.profiles import CryptoProfile
+from .modules.cripto.verifier import SignatureBundle, verify_document_signature
 from .modules.identidad.authz import (
     ROLES,
     Accion,
@@ -47,6 +57,7 @@ from .modules.identidad.authz import (
     autorizar,
 )
 from .modules.identidad.passwords import hash_password, verify_password
+from .modules.identidad.rate_limit import SlidingWindowRateLimiter
 from .modules.identidad.sessions import (
     DEFAULT_TTL,
     create_session,
@@ -55,6 +66,22 @@ from .modules.identidad.sessions import (
 )
 
 COOKIE_NAME = "sesion"
+CSRF_HEADER_NAME = "x-csrf-token"
+_MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+
+def derive_csrf_token(session_token: str) -> str:
+    """Deriva un token CSRF ligado criptográficamente a la sesión (evita cookie no-HttpOnly)."""
+    return hmac.new(session_token.encode("utf-8"), b"espe-csrf-v1", sha256).hexdigest()
+_POST_LEGALIZATION_STATES = frozenset(
+    {
+        "PENDIENTE_CONFIRMACION_DEMO",
+        "LISTO_PARA_RETIRO",
+        "TURNO_AGENDADO",
+        "PENDIENTE_CONSTANCIA_ENTREGA",
+        "ENTREGADO",
+    }
+)
 # Hash ficticio para que un usuario inexistente/inactivo cueste igual que uno real.
 _DUMMY_PASSWORD_HASH = hash_password("dummy-password-para-timing-login")
 ROLE_ORDER_SQL = (
@@ -66,7 +93,17 @@ ROLE_ORDER_SQL = (
 class PostgresBackend:
     kind = "postgres"
 
-    def __init__(self, database_url: str, *, allow_demo_auth: bool | None = None):
+    def __init__(
+        self,
+        database_url: str,
+        *,
+        allow_demo_auth: bool | None = None,
+        storage: DocumentStorage | None = None,
+        require_pki: bool | None = None,
+        login_rate_limit: int | None = None,
+        login_rate_window: int | None = None,
+        trusted_proxy: bool | None = None,
+    ):
         self.engine = make_engine(database_url)
         self.Session = make_session_factory(self.engine)
         # Seguro por defecto: solo se habilita con ESPE_ALLOW_DEMO_AUTH=1 (o flag).
@@ -75,20 +112,61 @@ class PostgresBackend:
             if allow_demo_auth is None
             else bool(allow_demo_auth)
         )
+        self.storage = storage or build_storage_from_env()
+        self.require_pki = (
+            os.getenv("ESPE_REQUIRE_PKI_VERIFICATION", "0") == "1"
+            if require_pki is None
+            else bool(require_pki)
+        )
+        self.trusted_proxy = (
+            os.getenv("ESPE_TRUSTED_PROXY", "0") == "1"
+            if trusted_proxy is None
+            else bool(trusted_proxy)
+        )
+        max_attempts = (
+            int(os.getenv("ESPE_LOGIN_RATE_LIMIT", "10"))
+            if login_rate_limit is None
+            else int(login_rate_limit)
+        )
+        window_seconds = (
+            int(os.getenv("ESPE_LOGIN_RATE_WINDOW", "60"))
+            if login_rate_window is None
+            else int(login_rate_window)
+        )
+        self._login_user_limiter = SlidingWindowRateLimiter(max_attempts, window_seconds)
+        self._login_ip_limiter = SlidingWindowRateLimiter(
+            max(max_attempts * 3, 30), window_seconds
+        )
 
     def close(self) -> None:
         self.engine.dispose()
 
     # ------------------------------------------------------------------ auth
     @staticmethod
-    def _token(request: Request) -> str | None:
+    def _token_with_source(request: Request) -> tuple[str | None, str | None]:
         header = request.headers.get("authorization", "")
         if header.lower().startswith("bearer "):
             token = header[7:].strip()
             if token:
-                return token
+                return token, "bearer"
         cookie = request.cookies.get(COOKIE_NAME)
-        return cookie or None
+        if cookie:
+            return cookie, "cookie"
+        return None, None
+
+    @classmethod
+    def _token(cls, request: Request) -> str | None:
+        token, _ = cls._token_with_source(request)
+        return token
+
+    @staticmethod
+    def _check_csrf(request: Request, session_token: str) -> None:
+        if request.method.upper() not in _MUTATING_METHODS:
+            return
+        header_token = request.headers.get(CSRF_HEADER_NAME, "")
+        expected = derive_csrf_token(session_token)
+        if not (header_token and hmac.compare_digest(expected, header_token)):
+            raise HTTPException(403, "Token CSRF faltante o inválido")
 
     @staticmethod
     def _actor_uuid(actor: Actor) -> str:
@@ -110,8 +188,10 @@ class PostgresBackend:
         return role
 
     def authenticate(self, request: Request) -> Actor:
-        token = self._token(request)
+        token, source = self._token_with_source(request)
         if token is not None:
+            if source == "cookie":
+                self._check_csrf(request, token)
             with self.Session() as session:
                 user_id = resolve_session(session, token)
                 if user_id is None:
@@ -157,7 +237,29 @@ class PostgresBackend:
                     return Actor(id=uid, rol=raw_role)
         raise HTTPException(401, "Autenticación requerida")
 
-    def login(self, usuario: str, password: str) -> dict[str, Any]:
+    def login(self, usuario: str, password: str, *, client_ip: str = "unknown") -> dict[str, Any]:
+        user_key = f"{client_ip}:{usuario.strip().lower()}"
+        ip_ok, ip_retry = self._login_ip_limiter.check_and_record(client_ip)
+        user_ok, user_retry = (
+            self._login_user_limiter.check_and_record(user_key) if ip_ok else (False, ip_retry)
+        )
+        if not (ip_ok and user_ok):
+            retry_after = max(ip_retry, user_retry, 1)
+            with self.Session() as session:
+                append_event(
+                    session,
+                    tipo="login_bloqueado_rate_limit",
+                    actor_id=usuario.strip()[:80] or "desconocido",
+                    actor_rol="sistema",
+                    datos={"client_ip": client_ip, "retry_after": retry_after},
+                )
+                session.commit()
+            raise HTTPException(
+                429,
+                "Demasiados intentos de inicio de sesión; intenta más tarde",
+                headers={"Retry-After": str(retry_after)},
+            )
+
         with self.Session() as session:
             # Preferencia determinista por nombre de usuario; luego por correo.
             row = session.execute(
@@ -191,6 +293,7 @@ class PostgresBackend:
             uid = str(row["id"])
             role = self._role_for_user(session, uid)
             token, _ = create_session(session, uid)
+            csrf_token = derive_csrf_token(token)
             append_event(
                 session,
                 tipo="inicio_sesion",
@@ -205,6 +308,7 @@ class PostgresBackend:
                 "rol": role,
                 "token": token,
                 "expires_in": int(DEFAULT_TTL.total_seconds()),
+                "csrf_token": csrf_token,
                 # Compatibilidad con frontend/src/App.tsx (role, user_id, username, access_token)
                 "role": role,
                 "user_id": uid,
@@ -262,9 +366,12 @@ class PostgresBackend:
         row = session.execute(
             text(
                 "SELECT e.id, e.estudiante_id, e.carrera_id, e.estado, e.motivo, "
-                "       e.version, c.nombre AS career, c.director_id AS career_director_id "
+                "       e.version, e.creado_en, e.actualizado_en, "
+                "       c.nombre AS career, c.director_id AS career_director_id, "
+                "       u.usuario AS student_username "
                 "FROM expedientes.expedientes AS e "
                 "JOIN expedientes.carreras AS c ON c.id = e.carrera_id "
+                "JOIN identidad.usuarios AS u ON u.id = e.estudiante_id "
                 "WHERE e.id = CAST(:id AS uuid)" + suffix
             ),
             {"id": cid},
@@ -310,14 +417,24 @@ class PostgresBackend:
     def _documents(self, session: Session, case_id: str) -> list[dict[str, Any]]:
         rows = session.execute(
             text(
-                "SELECT id, tipo, sha256 FROM expedientes.documentos "
+                "SELECT id, tipo, sha256, nombre_archivo, media_type, "
+                "       storage_key, estado_verificacion "
+                "FROM expedientes.documentos "
                 "WHERE expediente_id = CAST(:e AS uuid) "
                 "ORDER BY creado_en, version, id"
             ),
             {"e": case_id},
         ).mappings().all()
         return [
-            {"id": str(r["id"]), "kind": r["tipo"], "sha256": r["sha256"]}
+            {
+                "id": str(r["id"]),
+                "kind": r["tipo"],
+                "sha256": r["sha256"],
+                "file_name": r["nombre_archivo"],
+                "media_type": r["media_type"],
+                "storage_key": r["storage_key"],
+                "verification_status": r["estado_verificacion"],
+            }
             for r in rows
         ]
 
@@ -375,11 +492,14 @@ class PostgresBackend:
             "state": row["estado"],
             "reason": row["motivo"] or "",
             "appointment": self._active_appointment(session, cid),
+            "created_at": row["creado_en"].isoformat() if row["creado_en"] else None,
+            "updated_at": row["actualizado_en"].isoformat() if row["actualizado_en"] else None,
         }
         if actor_role == "uar":
             recipient, certificate = self._delivery_info(session, cid)
             result.update(
                 student=str(row["estudiante_id"]),
+                student_username=row["student_username"],
                 documents=self._documents(session, cid),
                 history=self._history(session, cid),
                 recipient=recipient,
@@ -422,6 +542,63 @@ class PostgresBackend:
             row = self._load_case(session, case_id)
             return self._case_view(session, row, actor.rol)
 
+    def list_cases(self, actor: Actor) -> list[dict[str, Any]]:
+        try:
+            autorizar(
+                actor,
+                Accion.VER_EXPEDIENTE,
+                es_propietario=(actor.rol == "estudiante"),
+            )
+        except PermisoDenegado as exc:
+            raise HTTPException(403, "Rol no autorizado") from exc
+        where = ""
+        params: dict[str, Any] = {}
+        if actor.rol == "estudiante":
+            where = "WHERE e.estudiante_id = CAST(:uid AS uuid)"
+            params["uid"] = self._actor_uuid(actor)
+        elif actor.rol == "director":
+            where = "WHERE c.director_id = CAST(:uid AS uuid)"
+            params["uid"] = self._actor_uuid(actor)
+        with self.Session() as session:
+            rows = session.execute(
+                text(
+                    "SELECT e.id, e.estudiante_id, e.estado, e.motivo, "
+                    "       e.creado_en, e.actualizado_en, "
+                    "       c.nombre AS career, u.usuario AS student_username, "
+                    "       ci.cupo_id AS appointment, en.receptor AS recipient "
+                    "FROM expedientes.expedientes AS e "
+                    "JOIN expedientes.carreras AS c ON c.id = e.carrera_id "
+                    "JOIN identidad.usuarios AS u ON u.id = e.estudiante_id "
+                    "LEFT JOIN agenda.citas AS ci "
+                    "       ON ci.expediente_id = e.id AND ci.estado = 'ACTIVA' "
+                    "LEFT JOIN expedientes.entregas AS en "
+                    "       ON en.expediente_id = e.id "
+                    f"{where} "
+                    "ORDER BY e.creado_en DESC, e.id DESC "
+                    "LIMIT 200"
+                ),
+                params,
+            ).mappings().all()
+            items: list[dict[str, Any]] = []
+            for r in rows:
+                item: dict[str, Any] = {
+                    "id": str(r["id"]),
+                    "career": r["career"],
+                    "state": r["estado"],
+                    "reason": r["motivo"] or "",
+                    "appointment": str(r["appointment"]) if r["appointment"] is not None else None,
+                    "created_at": r["creado_en"].isoformat() if r["creado_en"] else None,
+                    "updated_at": r["actualizado_en"].isoformat() if r["actualizado_en"] else None,
+                }
+                if actor.rol == "uar":
+                    item.update(
+                        student=str(r["estudiante_id"]),
+                        student_username=r["student_username"],
+                        recipient=r["recipient"],
+                    )
+                items.append(item)
+            return items
+
     def get_case(self, actor: Actor, case_id: str) -> dict[str, Any]:
         if actor.rol == "senescyt":
             raise HTTPException(403, "Rol no autorizado")
@@ -429,6 +606,37 @@ class PostgresBackend:
             row = self._load_case(session, case_id)
             self._authorize_case(actor, Accion.VER_EXPEDIENTE, row)
             return self._case_view(session, row, actor.rol)
+
+    def provisional_copy(self, actor: Actor, case_id: str) -> dict[str, Any]:
+        if actor.rol not in ("estudiante", "uar"):
+            raise HTTPException(403, "Rol no autorizado")
+        with self.Session() as session:
+            row = self._load_case(session, case_id)
+            self._authorize_case(actor, Accion.VER_EXPEDIENTE, row)
+            estado = row["estado"]
+            if estado in _POST_LEGALIZATION_STATES:
+                raise HTTPException(
+                    410,
+                    "La copia provisional dejó de estar disponible al recibirse la versión legalizada",
+                )
+            if estado == "DETENIDO":
+                raise HTTPException(
+                    409,
+                    "La copia provisional no está disponible mientras el expediente esté detenido",
+                )
+            return {
+                "case_id": str(row["id"]),
+                "career": row["career"],
+                "state": estado,
+                "watermark": "COPIA PROVISIONAL - NO OFICIAL - SIN LEGALIZACIÓN",
+                "valid_for_official_use": False,
+                "issued_at": datetime.now(timezone.utc).isoformat(),
+            }
+
+    def verify_audit(self, actor: Actor) -> dict[str, Any]:
+        self._authorize(actor, Accion.VERIFICAR_AUDITORIA)
+        with self.Session() as session:
+            return verify_audit_chain(session).as_dict()
 
     def review(self, actor: Actor, case_id: str, stage: str, data: Any) -> dict[str, Any]:
         action = (
@@ -529,6 +737,20 @@ class PostgresBackend:
             row = self._load_case(session, cid)
             return self._case_view(session, row, actor.rol)
 
+    def _load_crypto_profile(self, session: Session, profile_id: str) -> CryptoProfile | None:
+        row = session.execute(
+            text(
+                "SELECT estado, definicion FROM expedientes.perfiles_criptograficos "
+                "WHERE profile_id = :pid"
+            ),
+            {"pid": profile_id},
+        ).mappings().first()
+        if row is None:
+            return None
+        definition = dict(row["definicion"])
+        definition["status"] = row["estado"]
+        return CryptoProfile.model_validate(definition)
+
     def upload_document(self, actor: Actor, case_id: str, data: Any) -> dict[str, Any]:
         # Reglas de carga: UAR no deposita resoluciones; SENESCYT solo resoluciones.
         if actor.rol == "uar":
@@ -543,28 +765,15 @@ class PostgresBackend:
             raise HTTPException(403, "Carga no autorizada")
 
         uid = self._actor_uuid(actor)
-        content = data.content.encode("utf-8")
+        content = data.raw_bytes()
         digest = sha256(content).hexdigest()
+        expected_scope = "SENESCYT_MINEDEC" if data.kind == "resolucion" else "UREG"
+
         with self.Session() as session:
             row = self._load_case(session, case_id, for_update=True)
             if row["estado"] != "EN_LEGALIZACION":
                 raise HTTPException(409, "Estado no habilitado")
             cid = str(row["id"])
-            verification = None
-            if data.kind == "resolucion":
-                try:
-                    verification = verify_document(
-                        content,
-                        data.expected_hash,
-                        profile=data.profile,
-                        signature_status=data.signature_status,
-                        issuer=data.issuer,
-                        certificate_status=data.certificate_status,
-                    )
-                except ValueError as exc:
-                    raise HTTPException(422, str(exc)) from exc
-                if verification.status == "FALLIDA":
-                    raise HTTPException(422, verification.reason)
             duplicate = session.execute(
                 text(
                     "SELECT 1 FROM expedientes.documentos "
@@ -575,6 +784,98 @@ class PostgresBackend:
             ).first()
             if duplicate is not None:
                 raise HTTPException(409, "Documento duplicado")
+
+            verification_dict: dict[str, Any] | None = None
+            detail_json: dict[str, Any] = {}
+            verification_status = "NO_APLICA"
+            is_demo = True
+
+            if data.signature_bundle is not None:
+                is_demo = False
+                profile = self._load_crypto_profile(
+                    session, data.signature_bundle.profile_id
+                )
+                if profile is None:
+                    append_event(
+                        session,
+                        tipo="verificacion_fallida",
+                        actor_id=uid,
+                        actor_rol=actor.rol,
+                        expediente_id=cid,
+                        datos={
+                            "kind": data.kind,
+                            "profile_id": data.signature_bundle.profile_id,
+                            "reason": "Perfil criptográfico inexistente",
+                        },
+                    )
+                    session.commit()
+                    raise HTTPException(422, "Perfil criptográfico inexistente")
+                result = verify_document_signature(
+                    case_id=cid,
+                    kind=data.kind,
+                    content_bytes=content,
+                    bundle=data.signature_bundle,
+                    profile=profile,
+                    expected_role_scope=expected_scope,
+                    is_historical=False,
+                )
+                verification_dict = result.to_dict()
+                verification_status = result.status
+                if result.status == "FALLIDA":
+                    append_event(
+                        session,
+                        tipo="verificacion_fallida",
+                        actor_id=uid,
+                        actor_rol=actor.rol,
+                        expediente_id=cid,
+                        datos={
+                            "kind": data.kind,
+                            "profile_id": result.profile_id,
+                            "reason": result.reason,
+                        },
+                    )
+                    session.commit()
+                    raise HTTPException(422, result.reason)
+                detail_json = {
+                    **verification_dict,
+                    "signature_bundle": data.signature_bundle.model_dump(),
+                }
+            elif data.kind == "resolucion":
+                if self.require_pki:
+                    raise HTTPException(
+                        422,
+                        "La resolución requiere firma criptográfica verificable bajo el perfil activo",
+                    )
+                try:
+                    stiven_ver = verify_document(
+                        content,
+                        data.expected_hash,
+                        profile=data.profile,
+                        signature_status=data.signature_status,
+                        issuer=data.issuer,
+                        certificate_status=data.certificate_status,
+                    )
+                except ValueError as exc:
+                    raise HTTPException(422, str(exc)) from exc
+                verification_dict = stiven_ver.to_dict()
+                verification_status = stiven_ver.status
+                detail_json = verification_dict
+                if stiven_ver.status == "FALLIDA":
+                    append_event(
+                        session,
+                        tipo="verificacion_fallida",
+                        actor_id=uid,
+                        actor_rol=actor.rol,
+                        expediente_id=cid,
+                        datos={
+                            "kind": data.kind,
+                            "profile": data.profile,
+                            "reason": stiven_ver.reason,
+                        },
+                    )
+                    session.commit()
+                    raise HTTPException(422, stiven_ver.reason)
+
             version = session.execute(
                 text(
                     "SELECT COALESCE(MAX(version), 0) + 1 FROM expedientes.documentos "
@@ -582,13 +883,23 @@ class PostgresBackend:
                 ),
                 {"e": cid, "t": data.kind},
             ).scalar_one()
+            storage_key = build_storage_key(
+                cid, data.kind, version, digest, data.media_type
+            )
+            try:
+                self.storage.put_bytes(storage_key, content, data.media_type)
+            except StorageError as exc:
+                raise HTTPException(502, f"Error de almacenamiento: {exc}") from exc
+
+            file_name = data.file_name or f"{data.kind}-v{version}.pdf"
             doc = session.execute(
                 text(
                     "INSERT INTO expedientes.documentos "
-                    "(expediente_id, tipo, version, sha256, emisor_rol, emisor_id, "
-                    " estado_verificacion, detalle_verificacion) "
-                    "VALUES (CAST(:e AS uuid), :t, :v, :h, :rol, :actor, :estado, "
-                    " CAST(:detalle AS jsonb)) "
+                    "(expediente_id, tipo, version, sha256, nombre_archivo, media_type, "
+                    " storage_key, emisor_rol, emisor_id, estado_verificacion, "
+                    " detalle_verificacion) "
+                    "VALUES (CAST(:e AS uuid), :t, :v, :h, :fn, :mt, :sk, :rol, :actor, "
+                    "        :estado, CAST(:det AS jsonb)) "
                     "RETURNING id"
                 ),
                 {
@@ -596,30 +907,21 @@ class PostgresBackend:
                     "t": data.kind,
                     "v": version,
                     "h": digest,
+                    "fn": file_name,
+                    "mt": data.media_type,
+                    "sk": storage_key,
                     "rol": actor.rol,
                     "actor": uid,
-                    "estado": (
-                        verification.status
-                        if data.kind == "resolucion" and verification is not None
-                        else "NO_APLICA"
-                    ),
-                    "detalle": (
-                        json.dumps(verification.to_dict())
-                        if data.kind == "resolucion" and verification is not None
-                        else '{"proceso":"no_aplica"}'
-                    ),
+                    "estado": verification_status,
+                    "det": json.dumps(detail_json, ensure_ascii=False),
                 },
             ).scalar_one()
             new_state = (
                 "PENDIENTE_CONFIRMACION_DEMO"
-                if (
-                    data.kind == "resolucion"
-                    and verification is not None
-                    and verification.valid
-                )
+                if data.kind == "resolucion" and verification_status == "VALIDA"
                 else row["estado"]
             )
-            if data.kind == "resolucion":
+            if new_state != row["estado"]:
                 session.execute(
                     text(
                         "UPDATE expedientes.expedientes "
@@ -628,19 +930,288 @@ class PostgresBackend:
                     ),
                     {"s": new_state, "id": cid},
                 )
+            event_type = (
+                "verificacion_pendiente_revocacion"
+                if verification_status == "PENDIENTE_REVOCACION"
+                else "deposito"
+            )
             append_event(
                 session,
-                tipo="deposito",
+                tipo=event_type,
                 actor_id=uid,
                 actor_rol=actor.rol,
                 expediente_id=cid,
-                datos={"kind": data.kind, "document_id": str(doc)},
+                datos={
+                    "kind": data.kind,
+                    "document_id": str(doc),
+                    "storage_key": storage_key,
+                    "verification_status": verification_status,
+                },
+            )
+            session.commit()
+            response: dict[str, Any] = {
+                "document": {
+                    "id": str(doc),
+                    "kind": data.kind,
+                    "sha256": digest,
+                    "file_name": file_name,
+                    "media_type": data.media_type,
+                    "storage_key": storage_key,
+                    "verification_status": verification_status,
+                },
+                "state": new_state,
+                "demo": is_demo,
+            }
+            if verification_dict is not None:
+                response["verification"] = verification_dict
+            return response
+
+    def verify_stored_document(
+        self, actor: Actor, case_id: str, document_id: str
+    ) -> dict[str, Any]:
+        self._authorize(actor, Accion.VERIFICAR_DOCUMENTO)
+        doc_uuid = self._parse_uuid(document_id, "Documento inexistente")
+        with self.Session() as session:
+            row = self._load_case(session, case_id)
+            cid = str(row["id"])
+            doc = session.execute(
+                text(
+                    "SELECT id, tipo, sha256, storage_key, detalle_verificacion "
+                    "FROM expedientes.documentos "
+                    "WHERE id = CAST(:d AS uuid) AND expediente_id = CAST(:e AS uuid)"
+                ),
+                {"d": doc_uuid, "e": cid},
+            ).mappings().first()
+            if doc is None:
+                raise HTTPException(404, "Documento inexistente")
+            detail = doc["detalle_verificacion"] or {}
+            raw_bundle = detail.get("signature_bundle") if isinstance(detail, dict) else None
+            if not raw_bundle:
+                raise HTTPException(409, "El documento no posee firma criptográfica registrada")
+            bundle = SignatureBundle.model_validate(raw_bundle)
+            profile = self._load_crypto_profile(session, bundle.profile_id)
+            if profile is None:
+                raise HTTPException(404, "Perfil criptográfico histórico inexistente")
+            if not doc["storage_key"]:
+                raise HTTPException(404, "Documento sin objeto almacenado")
+            try:
+                content = self.storage.get_bytes(
+                    doc["storage_key"], expected_sha256=doc["sha256"]
+                )
+            except StorageError as exc:
+                raise HTTPException(500, str(exc)) from exc
+            expected_scope = "SENESCYT_MINEDEC" if doc["tipo"] == "resolucion" else "UREG"
+            result = verify_document_signature(
+                case_id=cid,
+                kind=doc["tipo"],
+                content_bytes=content,
+                bundle=bundle,
+                profile=profile,
+                expected_role_scope=expected_scope,
+                is_historical=True,
+            )
+            return {
+                "document_id": str(doc["id"]),
+                "profile_status": profile.status,
+                "historical_read": True,
+                "verification": result.to_dict(),
+            }
+
+    def download_document(
+        self, actor: Actor, case_id: str, document_id: str
+    ) -> tuple[bytes, str, str, str]:
+        self._authorize(actor, Accion.DESCARGAR_DOCUMENTO)
+        doc_uuid = self._parse_uuid(document_id, "Documento inexistente")
+        with self.Session() as session:
+            row = self._load_case(session, case_id)
+            cid = str(row["id"])
+            doc = session.execute(
+                text(
+                    "SELECT sha256, nombre_archivo, media_type, storage_key "
+                    "FROM expedientes.documentos "
+                    "WHERE id = CAST(:d AS uuid) AND expediente_id = CAST(:e AS uuid)"
+                ),
+                {"d": doc_uuid, "e": cid},
+            ).mappings().first()
+            if doc is None or not doc["storage_key"]:
+                raise HTTPException(404, "Documento inexistente")
+            try:
+                content = self.storage.get_bytes(
+                    doc["storage_key"], expected_sha256=doc["sha256"]
+                )
+            except StorageNotFoundError as exc:
+                raise HTTPException(404, "Archivo no encontrado en almacenamiento") from exc
+            except StorageError as exc:
+                raise HTTPException(500, str(exc)) from exc
+            return (
+                content,
+                doc["media_type"] or "application/pdf",
+                doc["nombre_archivo"] or f"{doc_uuid}.bin",
+                doc["sha256"],
+            )
+
+    def list_crypto_profiles(self, actor: Actor) -> list[dict[str, Any]]:
+        self._authorize(actor, Accion.GESTIONAR_PERFILES_CRIPTO)
+        with self.Session() as session:
+            rows = session.execute(
+                text(
+                    "SELECT profile_id, version, estado, definicion, "
+                    "       creado_por, aprobado_por, creado_en, activado_en, revocado_en "
+                    "FROM expedientes.perfiles_criptograficos "
+                    "ORDER BY creado_en DESC, profile_id"
+                )
+            ).mappings().all()
+            return [
+                {
+                    "profile_id": r["profile_id"],
+                    "version": r["version"],
+                    "status": r["estado"],
+                    "created_by": str(r["creado_por"]) if r["creado_por"] else None,
+                    "approved_by": str(r["aprobado_por"]) if r["aprobado_por"] else None,
+                    "definition": {**dict(r["definicion"]), "status": r["estado"]},
+                }
+                for r in rows
+            ]
+
+    def create_crypto_profile(self, actor: Actor, data: CryptoProfile) -> dict[str, Any]:
+        self._authorize(actor, Accion.GESTIONAR_PERFILES_CRIPTO)
+        uid = self._actor_uuid(actor)
+        definition = data.model_dump(mode="json")
+        definition["status"] = "draft"
+        with self.Session() as session:
+            try:
+                session.execute(
+                    text(
+                        "INSERT INTO expedientes.perfiles_criptograficos "
+                        "(profile_id, version, estado, definicion, creado_por) "
+                        "VALUES (:pid, :ver, 'draft', CAST(:def AS jsonb), CAST(:uid AS uuid))"
+                    ),
+                    {
+                        "pid": data.profile_id,
+                        "ver": data.version,
+                        "def": json.dumps(definition, ensure_ascii=False),
+                        "uid": uid,
+                    },
+                )
+            except IntegrityError as exc:
+                session.rollback()
+                raise HTTPException(409, "El perfil criptográfico ya existe") from exc
+            append_event(
+                session,
+                tipo="perfil_cripto_creado",
+                actor_id=uid,
+                actor_rol=actor.rol,
+                datos={"profile_id": data.profile_id, "version": data.version},
             )
             session.commit()
             return {
-                "document": {"id": str(doc), "kind": data.kind, "sha256": digest},
-                "state": new_state,
-                "demo": True,
+                "profile_id": data.profile_id,
+                "version": data.version,
+                "status": "draft",
+                "created_by": uid,
+                "approved_by": None,
+                "definition": definition,
+            }
+
+    def activate_crypto_profile(self, actor: Actor, profile_id: str) -> dict[str, Any]:
+        self._authorize(actor, Accion.GESTIONAR_PERFILES_CRIPTO)
+        uid = self._actor_uuid(actor)
+        with self.Session() as session:
+            row = session.execute(
+                text(
+                    "SELECT profile_id, version, estado, definicion, creado_por "
+                    "FROM expedientes.perfiles_criptograficos "
+                    "WHERE profile_id = :pid FOR UPDATE"
+                ),
+                {"pid": profile_id},
+            ).mappings().first()
+            if row is None:
+                raise HTTPException(404, "Perfil criptográfico inexistente")
+            if row["estado"] == "revoked":
+                raise HTTPException(409, "No se puede activar un perfil revocado")
+            if row["creado_por"] is not None and str(row["creado_por"]) == uid:
+                raise HTTPException(
+                    409, "La activación requiere aprobación dual (un segundo actor UAR)"
+                )
+            session.execute(
+                text(
+                    "UPDATE expedientes.perfiles_criptograficos "
+                    "SET estado = 'deprecated', "
+                    "    definicion = jsonb_set(definicion, '{status}', '\"deprecated\"') "
+                    "WHERE estado = 'active' AND profile_id <> :pid"
+                ),
+                {"pid": profile_id},
+            )
+            new_def = {**dict(row["definicion"]), "status": "active"}
+            session.execute(
+                text(
+                    "UPDATE expedientes.perfiles_criptograficos "
+                    "SET estado = 'active', aprobado_por = CAST(:uid AS uuid), "
+                    "    activado_en = now(), definicion = CAST(:def AS jsonb) "
+                    "WHERE profile_id = :pid"
+                ),
+                {
+                    "uid": uid,
+                    "def": json.dumps(new_def, ensure_ascii=False),
+                    "pid": profile_id,
+                },
+            )
+            append_event(
+                session,
+                tipo="perfil_cripto_activado",
+                actor_id=uid,
+                actor_rol=actor.rol,
+                datos={"profile_id": profile_id, "version": row["version"]},
+            )
+            session.commit()
+            return {
+                "profile_id": profile_id,
+                "version": row["version"],
+                "status": "active",
+                "created_by": str(row["creado_por"]) if row["creado_por"] else None,
+                "approved_by": uid,
+                "definition": new_def,
+            }
+
+    def revoke_crypto_profile(self, actor: Actor, profile_id: str) -> dict[str, Any]:
+        self._authorize(actor, Accion.GESTIONAR_PERFILES_CRIPTO)
+        uid = self._actor_uuid(actor)
+        with self.Session() as session:
+            row = session.execute(
+                text(
+                    "SELECT profile_id, version, estado, definicion, creado_por, aprobado_por "
+                    "FROM expedientes.perfiles_criptograficos "
+                    "WHERE profile_id = :pid FOR UPDATE"
+                ),
+                {"pid": profile_id},
+            ).mappings().first()
+            if row is None:
+                raise HTTPException(404, "Perfil criptográfico inexistente")
+            new_def = {**dict(row["definicion"]), "status": "revoked"}
+            session.execute(
+                text(
+                    "UPDATE expedientes.perfiles_criptograficos "
+                    "SET estado = 'revoked', revocado_en = now(), "
+                    "    definicion = CAST(:def AS jsonb) "
+                    "WHERE profile_id = :pid"
+                ),
+                {"def": json.dumps(new_def, ensure_ascii=False), "pid": profile_id},
+            )
+            append_event(
+                session,
+                tipo="perfil_cripto_revocado",
+                actor_id=uid,
+                actor_rol=actor.rol,
+                datos={"profile_id": profile_id, "version": row["version"]},
+            )
+            session.commit()
+            return {
+                "profile_id": profile_id,
+                "version": row["version"],
+                "status": "revoked",
+                "created_by": str(row["creado_por"]) if row["creado_por"] else None,
+                "approved_by": str(row["aprobado_por"]) if row["aprobado_por"] else None,
+                "definition": new_def,
             }
 
     def confirm(self, actor: Actor, case_id: str) -> dict[str, Any]:
@@ -1131,7 +1702,8 @@ class PostgresBackend:
     ) -> dict[str, Any]:
         self._authorize(actor, Accion.SUBIR_CONSTANCIA_ENTREGA)
         uid = self._actor_uuid(actor)
-        digest = sha256(data.content.encode("utf-8")).hexdigest()
+        content = data.raw_bytes()
+        digest = sha256(content).hexdigest()
         with self.Session() as session:
             row = self._load_case(session, case_id, for_update=True)
             cid = str(row["id"])
@@ -1168,13 +1740,20 @@ class PostgresBackend:
                 ),
                 {"e": cid},
             ).scalar_one()
+            storage_key = build_storage_key(
+                cid, "constancia_entrega", version, digest, data.media_type
+            )
+            try:
+                self.storage.put_bytes(storage_key, content, data.media_type)
+            except StorageError as exc:
+                raise HTTPException(502, f"Error de almacenamiento: {exc}") from exc
             doc_id = session.execute(
                 text(
                     "INSERT INTO expedientes.documentos "
                     "(expediente_id, tipo, version, sha256, nombre_archivo, "
-                    " media_type, emisor_rol, emisor_id) "
+                    " media_type, storage_key, emisor_rol, emisor_id) "
                     "VALUES (CAST(:e AS uuid), 'constancia_entrega', :v, :h, "
-                    "        :fn, :mt, 'uar', :actor) RETURNING id"
+                    "        :fn, :mt, :sk, 'uar', :actor) RETURNING id"
                 ),
                 {
                     "e": cid,
@@ -1182,6 +1761,7 @@ class PostgresBackend:
                     "h": digest,
                     "fn": data.file_name,
                     "mt": data.media_type,
+                    "sk": storage_key,
                     "actor": uid,
                 },
             ).scalar_one()
@@ -1207,7 +1787,7 @@ class PostgresBackend:
                 actor_id=uid,
                 actor_rol=actor.rol,
                 expediente_id=cid,
-                datos={"document_id": str(doc_id)},
+                datos={"document_id": str(doc_id), "storage_key": storage_key},
             )
             session.commit()
             return {
@@ -1217,7 +1797,8 @@ class PostgresBackend:
                     "sha256": digest,
                     "file_name": data.file_name,
                     "media_type": data.media_type,
+                    "storage_key": storage_key,
                 },
                 "state": "ENTREGADO",
-                "demo": True,
+                "demo": False,
             }

@@ -1,0 +1,14 @@
+# Configuración Gitleaks: extiende reglas por defecto y excluye plantilla vacía
+# y referencia al nombre de curva estándar ec.SECP384R1.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Plantilla vacía .env.example y nombre de curva ec.SECP384R1"
+regexTarget = "line"
+paths = [
+  '''^\.env\.example$''',
+]
+regexes = [
+  '''private_key\.curve,\s*ec\.SECP384R1''',
+]

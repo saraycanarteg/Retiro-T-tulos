@@ -27,6 +27,10 @@ class Accion(str, Enum):
     ASIGNAR_DIRECTOR = "asignar_director"
     GESTIONAR_CALENDARIO = "gestionar_calendario"
     GESTIONAR_SEDES = "gestionar_sedes"
+    GESTIONAR_PERFILES_CRIPTO = "gestionar_perfiles_cripto"
+    VERIFICAR_DOCUMENTO = "verificar_documento"
+    DESCARGAR_DOCUMENTO = "descargar_documento"
+    VERIFICAR_AUDITORIA = "verificar_auditoria"
 
 
 @dataclass(frozen=True)
@@ -74,6 +78,10 @@ PERMISOS_POR_ROL: dict[str, frozenset[Accion]] = {
             Accion.ASIGNAR_DIRECTOR,
             Accion.GESTIONAR_CALENDARIO,
             Accion.GESTIONAR_SEDES,
+            Accion.GESTIONAR_PERFILES_CRIPTO,
+            Accion.VERIFICAR_DOCUMENTO,
+            Accion.DESCARGAR_DOCUMENTO,
+            Accion.VERIFICAR_AUDITORIA,
         }
     ),
     # El depósito externo es de escritura ciega: solo puede depositar resoluciones.
