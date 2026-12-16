@@ -6,6 +6,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /workspace
 
+RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
+    && rm -rf /var/lib/apt/lists/*
+
 COPY backend/requirements-lock.txt /workspace/backend/requirements-lock.txt
 RUN pip install --no-cache-dir --only-binary :all: --require-hashes \
       -r /workspace/backend/requirements-lock.txt
