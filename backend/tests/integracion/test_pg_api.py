@@ -890,7 +890,7 @@ def test_csrf_double_submit_required_for_cookie_mutations(db_engine, pg_client):
     login = client.post("/auth/login", json={"usuario": "csrf_est", "password": PASSWORD})
     assert login.status_code == 200
     csrf_token = login.json()["csrf_token"]
-    assert login.cookies.get("csrf_token") == csrf_token
+    assert csrf_token and "csrf_token" not in login.cookies
 
     # GET con cookie funciona sin X-CSRF-Token; mutación sin CSRF es rechazada (403).
     assert client.get("/cases").status_code == 200

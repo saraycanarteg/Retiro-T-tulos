@@ -242,7 +242,6 @@ class MemoryBackend:
                 for d in case.documents
             ):
                 raise HTTPException(409, "Documento duplicado")
-
             verification_dict: dict[str, Any] | None = None
             verification_status = "NO_APLICA"
             is_demo = True
@@ -280,9 +279,33 @@ class MemoryBackend:
                         422,
                         "La resolución requiere firma criptográfica verificable bajo el perfil activo",
                     )
-                if not demo_verify(doc, data.expected_hash):
-                    raise HTTPException(422, "Hash no coincide")
-                verification_status = "VALIDA"
+                from .modules.criptografia.verificacion import verify_document
+
+                try:
+                    verification = verify_document(
+                        content,
+                        data.expected_hash,
+                        profile=data.profile,
+                        signature_status=data.signature_status,
+                        issuer=data.issuer,
+                        certificate_status=data.certificate_status,
+                    )
+                except ValueError as exc:
+                    raise HTTPException(422, str(exc)) from exc
+                verification_dict = verification.to_dict()
+                verification_status = verification.status
+                if verification.status == "FALLIDA":
+                    self.store.event(
+                        case,
+                        user.id,
+                        "verificacion_fallida",
+                        kind=data.kind,
+                        document_id=doc["id"],
+                        estado=verification.status,
+                        perfil=data.profile,
+                        razon=verification.reason,
+                    )
+                    raise HTTPException(422, verification.reason)
 
             version = sum(1 for d in case.documents if d["kind"] == data.kind) + 1
             storage_key = build_storage_key(
@@ -294,8 +317,11 @@ class MemoryBackend:
             doc["file_name"] = data.file_name or f"{data.kind}-v{version}.pdf"
             doc["media_type"] = data.media_type
             doc["verification_status"] = verification_status
+            doc["estado_verificacion"] = verification_status
             if verification_dict is not None:
                 doc["verification"] = verification_dict
+                doc["detalle_verificacion"] = verification_dict
+            if data.signature_bundle is not None:
                 doc["signature_bundle"] = data.signature_bundle.model_dump()
 
             case.documents.append(doc)
@@ -471,6 +497,15 @@ class MemoryBackend:
             case = self._find(case_id, user)
             if case.state != "PENDIENTE_CONFIRMACION_DEMO":
                 raise HTTPException(409, "Falta verificación de prueba")
+            resolutions = [
+                doc for doc in case.documents
+                if doc["kind"] == "resolucion"
+            ]
+            if not resolutions or resolutions[-1].get("estado_verificacion") != "VALIDA":
+                raise HTTPException(
+                    409,
+                    "La verificación no es válida; se bloquea el aviso",
+                )
             case.state = "LISTO_PARA_RETIRO"
             self.store.event(case, user.id, "confirmacion_demo")
             self.store.event(case, "sistema", "aviso_simulado", canal="simulado")

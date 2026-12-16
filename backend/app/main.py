@@ -11,7 +11,7 @@ from typing import Annotated, Literal
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from fastapi import Depends, FastAPI, Response
+from fastapi import Depends, FastAPI, HTTPException, Response
 from fastapi import Request as FastAPIRequest
 from pydantic import AliasChoices, BaseModel, Field, field_validator, model_validator
 
@@ -20,9 +20,14 @@ from .memory_backend import MemoryBackend
 from .modules.almacenamiento.storage import DocumentStorage
 from .modules.cripto.profiles import CryptoProfile
 from .modules.cripto.verifier import SignatureBundle
+from .modules.criptografia.verificacion import (
+    ALLOWED_PROFILES,
+    PROFILES,
+    verify_document,
+)
 from .modules.identidad.authz import Actor
 from .modules.identidad.rate_limit import client_ip_from_request
-from .pg_backend import COOKIE_NAME, CSRF_COOKIE_NAME, PostgresBackend
+from .pg_backend import COOKIE_NAME, PostgresBackend
 
 store = Store()
 
@@ -61,6 +66,12 @@ class Upload(BaseModel):
     media_type: Literal["application/pdf", "text/plain"] = "text/plain"
     expected_hash: str = Field(default="", max_length=64)
     signature_bundle: SignatureBundle | None = None
+    profile: str = Field(default="demo-pades-v1", max_length=64)
+    signature_status: Literal["VALIDA", "FALLIDA", "PENDIENTE", "PENDIENTE_REVOCACION"] = "VALIDA"
+    issuer: str = Field(default="SENESCYT_TEST", max_length=180)
+    certificate_status: Literal[
+        "VALIDA", "FALLIDA", "REVOCADO", "EXPIRADO", "PENDIENTE", "PENDIENTE_REVOCACION"
+    ] = "VALIDA"
 
     @model_validator(mode="after")
     def validar_contenido(self) -> "Upload":
@@ -199,6 +210,15 @@ class LoginRequest(BaseModel):
     @classmethod
     def usuario_no_vacio(cls, value: str) -> str:
         return _required_text(value, "usuario")
+
+
+class CryptoVerifyRequest(BaseModel):
+    content: str = Field(min_length=1, max_length=1000000)
+    expected_hash: str = Field(min_length=64, max_length=64)
+    profile: str = Field(default="sha256-v1", max_length=64)
+    signature_status: Literal["VALIDA", "FALLIDA", "PENDIENTE", "PENDIENTE_REVOCACION"] = "PENDIENTE"
+    issuer: str = Field(default="UNKNOWN", max_length=180)
+    certificate_status: Literal["VALIDA", "FALLIDA", "REVOCADO", "EXPIRADO", "PENDIENTE", "PENDIENTE_REVOCACION"] = "PENDIENTE"
 
 
 class SiteConfig(BaseModel):
@@ -354,6 +374,36 @@ def create_app(
     def health():
         return backend.health()
 
+    @application.get("/crypto/profiles")
+    def crypto_profiles(user: Current):
+        return {
+            "allowed": list(ALLOWED_PROFILES),
+            "profiles": [
+                {
+                    "name": profile.name,
+                    "algorithm": profile.algorithm,
+                    "requires_signature": profile.requires_signature,
+                    "allowed_issuers": list(profile.allowed_issuers),
+                }
+                for profile in PROFILES.values()
+            ],
+        }
+
+    @application.post("/crypto/verify")
+    def crypto_verify(data: CryptoVerifyRequest, user: Current):
+        try:
+            result = verify_document(
+                data.content.encode("utf-8"),
+                data.expected_hash,
+                profile=data.profile,
+                signature_status=data.signature_status,
+                issuer=data.issuer,
+                certificate_status=data.certificate_status,
+            )
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        return result.to_dict()
+
     @application.post("/auth/login")
     def login(data: LoginRequest, request: FastAPIRequest, response: Response):
         client_ip = client_ip_from_request(
@@ -370,16 +420,6 @@ def create_app(
             max_age=result["expires_in"],
             path="/",
         )
-        if "csrf_token" in result:
-            response.set_cookie(
-                key=CSRF_COOKIE_NAME,
-                value=result["csrf_token"],
-                httponly=False,
-                secure=secure,
-                samesite="lax",
-                max_age=result["expires_in"],
-                path="/",
-            )
         return result
 
     @application.post("/auth/logout")
@@ -391,13 +431,6 @@ def create_app(
             path="/",
             secure=secure,
             httponly=True,
-            samesite="lax",
-        )
-        response.delete_cookie(
-            CSRF_COOKIE_NAME,
-            path="/",
-            secure=secure,
-            httponly=False,
             samesite="lax",
         )
         return result

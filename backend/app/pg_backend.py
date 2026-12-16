@@ -10,7 +10,6 @@ from __future__ import annotations
 import hmac
 import json
 import os
-import secrets
 from datetime import datetime, timezone
 from hashlib import sha256
 from typing import Any
@@ -20,6 +19,7 @@ from fastapi import HTTPException, Request
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+from .modules.criptografia.verificacion import verify_document
 
 from .db.session import make_engine, make_session_factory
 from .modules.agenda.calendario import (
@@ -66,9 +66,13 @@ from .modules.identidad.sessions import (
 )
 
 COOKIE_NAME = "sesion"
-CSRF_COOKIE_NAME = "csrf_token"
 CSRF_HEADER_NAME = "x-csrf-token"
 _MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+
+def derive_csrf_token(session_token: str) -> str:
+    """Deriva un token CSRF ligado criptográficamente a la sesión (evita cookie no-HttpOnly)."""
+    return hmac.new(session_token.encode("utf-8"), b"espe-csrf-v1", sha256).hexdigest()
 _POST_LEGALIZATION_STATES = frozenset(
     {
         "PENDIENTE_CONFIRMACION_DEMO",
@@ -156,12 +160,12 @@ class PostgresBackend:
         return token
 
     @staticmethod
-    def _check_csrf(request: Request) -> None:
+    def _check_csrf(request: Request, session_token: str) -> None:
         if request.method.upper() not in _MUTATING_METHODS:
             return
-        cookie_token = request.cookies.get(CSRF_COOKIE_NAME, "")
         header_token = request.headers.get(CSRF_HEADER_NAME, "")
-        if not (cookie_token and header_token and hmac.compare_digest(cookie_token, header_token)):
+        expected = derive_csrf_token(session_token)
+        if not (header_token and hmac.compare_digest(expected, header_token)):
             raise HTTPException(403, "Token CSRF faltante o inválido")
 
     @staticmethod
@@ -187,7 +191,7 @@ class PostgresBackend:
         token, source = self._token_with_source(request)
         if token is not None:
             if source == "cookie":
-                self._check_csrf(request)
+                self._check_csrf(request, token)
             with self.Session() as session:
                 user_id = resolve_session(session, token)
                 if user_id is None:
@@ -289,7 +293,7 @@ class PostgresBackend:
             uid = str(row["id"])
             role = self._role_for_user(session, uid)
             token, _ = create_session(session, uid)
-            csrf_token = secrets.token_urlsafe(32)
+            csrf_token = derive_csrf_token(token)
             append_event(
                 session,
                 tipo="inicio_sesion",
@@ -842,9 +846,35 @@ class PostgresBackend:
                         422,
                         "La resolución requiere firma criptográfica verificable bajo el perfil activo",
                     )
-                if digest != data.expected_hash:
-                    raise HTTPException(422, "Hash no coincide")
-                verification_status = "VALIDA"
+                try:
+                    stiven_ver = verify_document(
+                        content,
+                        data.expected_hash,
+                        profile=data.profile,
+                        signature_status=data.signature_status,
+                        issuer=data.issuer,
+                        certificate_status=data.certificate_status,
+                    )
+                except ValueError as exc:
+                    raise HTTPException(422, str(exc)) from exc
+                verification_dict = stiven_ver.to_dict()
+                verification_status = stiven_ver.status
+                detail_json = verification_dict
+                if stiven_ver.status == "FALLIDA":
+                    append_event(
+                        session,
+                        tipo="verificacion_fallida",
+                        actor_id=uid,
+                        actor_rol=actor.rol,
+                        expediente_id=cid,
+                        datos={
+                            "kind": data.kind,
+                            "profile": data.profile,
+                            "reason": stiven_ver.reason,
+                        },
+                    )
+                    session.commit()
+                    raise HTTPException(422, stiven_ver.reason)
 
             version = session.execute(
                 text(
@@ -1192,18 +1222,18 @@ class PostgresBackend:
             if row["estado"] != "PENDIENTE_CONFIRMACION_DEMO":
                 raise HTTPException(409, "Falta verificación de prueba")
             cid = str(row["id"])
-            valid_res = session.execute(
+            resolution = session.execute(
                 text(
-                    "SELECT 1 FROM expedientes.documentos "
-                    "WHERE expediente_id = CAST(:e AS uuid) "
-                    "  AND tipo = 'resolucion' AND estado_verificacion = 'VALIDA' "
-                    "LIMIT 1"
+                    "SELECT estado_verificacion FROM expedientes.documentos "
+                    "WHERE expediente_id = CAST(:e AS uuid) AND tipo = 'resolucion' "
+                    "ORDER BY version DESC LIMIT 1"
                 ),
                 {"e": cid},
             ).first()
-            if valid_res is None:
+            if resolution is None or resolution[0] != "VALIDA":
                 raise HTTPException(
-                    409, "No existe una resolución con verificación criptográfica válida"
+                    409,
+                    "La verificación no es válida; se bloquea el aviso",
                 )
             session.execute(
                 text(

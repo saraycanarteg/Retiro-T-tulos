@@ -22,6 +22,58 @@
         }
       }
     },
+    "/crypto/profiles": {
+      "get": {
+        "summary": "Crypto Profiles",
+        "operationId": "crypto_profiles_crypto_profiles_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/crypto/verify": {
+      "post": {
+        "summary": "Crypto Verify",
+        "operationId": "crypto_verify_crypto_verify_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CryptoVerifyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/auth/login": {
       "post": {
         "summary": "Login",
@@ -1191,6 +1243,64 @@
         ],
         "title": "CryptoProfile"
       },
+      "CryptoVerifyRequest": {
+        "properties": {
+          "content": {
+            "type": "string",
+            "maxLength": 1000000,
+            "minLength": 1,
+            "title": "Content"
+          },
+          "expected_hash": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 64,
+            "title": "Expected Hash"
+          },
+          "profile": {
+            "type": "string",
+            "maxLength": 64,
+            "title": "Profile",
+            "default": "sha256-v1"
+          },
+          "signature_status": {
+            "type": "string",
+            "enum": [
+              "VALIDA",
+              "FALLIDA",
+              "PENDIENTE",
+              "PENDIENTE_REVOCACION"
+            ],
+            "title": "Signature Status",
+            "default": "PENDIENTE"
+          },
+          "issuer": {
+            "type": "string",
+            "maxLength": 180,
+            "title": "Issuer",
+            "default": "UNKNOWN"
+          },
+          "certificate_status": {
+            "type": "string",
+            "enum": [
+              "VALIDA",
+              "FALLIDA",
+              "REVOCADO",
+              "EXPIRADO",
+              "PENDIENTE",
+              "PENDIENTE_REVOCACION"
+            ],
+            "title": "Certificate Status",
+            "default": "PENDIENTE"
+          }
+        },
+        "type": "object",
+        "required": [
+          "content",
+          "expected_hash"
+        ],
+        "title": "CryptoVerifyRequest"
+      },
       "Decision": {
         "properties": {
           "approved": {
@@ -1779,6 +1889,42 @@
                 "type": "null"
               }
             ]
+          },
+          "profile": {
+            "type": "string",
+            "maxLength": 64,
+            "title": "Profile",
+            "default": "demo-pades-v1"
+          },
+          "signature_status": {
+            "type": "string",
+            "enum": [
+              "VALIDA",
+              "FALLIDA",
+              "PENDIENTE",
+              "PENDIENTE_REVOCACION"
+            ],
+            "title": "Signature Status",
+            "default": "VALIDA"
+          },
+          "issuer": {
+            "type": "string",
+            "maxLength": 180,
+            "title": "Issuer",
+            "default": "SENESCYT_TEST"
+          },
+          "certificate_status": {
+            "type": "string",
+            "enum": [
+              "VALIDA",
+              "FALLIDA",
+              "REVOCADO",
+              "EXPIRADO",
+              "PENDIENTE",
+              "PENDIENTE_REVOCACION"
+            ],
+            "title": "Certificate Status",
+            "default": "VALIDA"
           }
         },
         "type": "object",
