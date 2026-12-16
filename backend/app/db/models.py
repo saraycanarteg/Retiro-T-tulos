@@ -93,6 +93,29 @@ class RolAsignado(Base):
     rol: Mapped[str] = mapped_column(String(20), primary_key=True)
 
 
+class Sesion(Base):
+    __tablename__ = "sesiones"
+    __table_args__ = (
+        CheckConstraint("token_hash ~ '^[0-9a-f]{64}$'", name="token_hash_hex"),
+        CheckConstraint("expira_en > creado_en", name="expiracion_posterior"),
+        Index("ix_sesiones_usuario", "usuario_id"),
+        {"schema": "identidad"},
+    )
+
+    id: Mapped[object] = mapped_column(
+        Uuid, primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    usuario_id: Mapped[object] = mapped_column(
+        Uuid, ForeignKey("identidad.usuarios.id", ondelete="CASCADE"), nullable=False
+    )
+    token_hash: Mapped[str] = mapped_column(CHAR(64), unique=True, nullable=False)
+    creado_en: Mapped[object] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+    expira_en: Mapped[object] = mapped_column(DateTime(timezone=True), nullable=False)
+    revocada_en: Mapped[object | None] = mapped_column(DateTime(timezone=True))
+
+
 class Carrera(Base):
     __tablename__ = "carreras"
     __table_args__ = (

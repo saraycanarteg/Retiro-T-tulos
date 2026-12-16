@@ -1,26 +1,40 @@
-# Capa PostgreSQL — propuesta C1 (Carlos)
+# Capa PostgreSQL, autorización y auditoría — C1 + C2 (Carlos)
 
-Esquema relacional inicial para el prototipo, alineado con el contrato vigente de
-`backend/app/main.py` y con `Documentos/planv1.0.0.md`. Todavía **no** sustituye al
-`Store` en memoria: esa integración corresponde a C2/C6 (Alexander + Carlos).
+Esquema relacional, política RBAC, bitácora hash-encadenada y roles de mínimo
+privilegio, alineados con el contrato vigente de `backend/app/main.py` y con
+`Documentos/planv1.0.0.md`. Todavía **no** sustituye al `Store` en memoria ni a
+las cabeceras demo de la API: esa integración corresponde a C6 (Alexander + Carlos).
 
 ## Qué incluye
 
 - `backend/app/db/base.py`: `Base` y convención de nombres de restricciones.
 - `backend/app/db/models.py`: modelos SQLAlchemy 2.0.
 - `backend/app/db/session.py`: fábrica de engine/sesiones (`DATABASE_URL`).
-- `backend/alembic/`: configuración y migración `0001_initial_schema`.
-- `backend/tests/db/`: pruebas de integración de claves, `CHECK`, índices únicos
-  parciales y reproducibilidad de la migración.
+- `backend/app/db/roles.py` + `scripts/db/roles.py`: aprovisionamiento idempotente
+  de `espe_app` y `espe_migrador` (mínimo privilegio).
+- `backend/app/modules/identidad/authz.py`: matriz de autorización por rol,
+  acción y propiedad del expediente.
+- `backend/app/modules/identidad/passwords.py`: hash/verificación Argon2id.
+- `backend/app/modules/identidad/sessions.py`: sesiones con token opaco; en BD
+  solo se guarda el SHA-256 del token, con expiración y revocación.
+- `backend/app/modules/auditoria/service.py`: `append_event` con bloqueo de
+  transacción y `verify_audit_chain` (SHA-256 encadenado).
+- `scripts/db/verificar_roles.py`: comprueba en vivo que `espe_app` no puede hacer
+  DDL ni `UPDATE`/`DELETE`/`TRUNCATE` sobre `auditoria.eventos`.
+- `backend/alembic/`: configuración y migraciones `0001_initial_schema` +
+  `0002_sesiones`.
+- `backend/tests/db/`, `backend/tests/identidad/`, `backend/tests/auditoria/`,
+  `backend/tests/seguridad/`: pruebas de esquema, RBAC, cadena de auditoría y
+  privilegios de base de datos.
 
 ## Esquemas y tablas
 
 | Esquema | Tablas | Propósito |
 |---|---|---|
-| `identidad` | `usuarios`, `roles_asignados` | Actores nominales y roles del prototipo (`estudiante`, `director`, `uar`, `senescyt`). |
+| `identidad` | `usuarios`, `roles_asignados`, `sesiones` | Actores nominales, roles del prototipo (`estudiante`, `director`, `uar`, `senescyt`) y sesiones con token hasheado. |
 | `expedientes` | `carreras`, `expedientes`, `revisiones`, `documentos`, `entregas` | Solicitud, estados, revisiones curricular/UAR, documentos firmados y entrega única. |
 | `agenda` | `sedes`, `cupos`, `cierres`, `citas`, `reagendamientos` | Sedes, cupos, cierres, una cita activa por expediente/cupo e historial de reagendamiento. |
-| `auditoria` | `eventos` | Bitácora encadenada por hash (sin `UPDATE`/`DELETE` pendiente de privilegios C2). |
+| `auditoria` | `eventos` | Bitácora encadenada por hash; `espe_app` solo puede `SELECT` e `INSERT`. |
 
 ### Correspondencia con `main.py`
 
@@ -47,7 +61,78 @@ Esquema relacional inicial para el prototipo, alineado con el contrato vigente d
   `resolucion`; se bloquean duplicados por `(expediente, tipo, sha256)` y
   `(expediente, tipo, version)`.
 - **Auditoría**: `prev_hash`/`event_hash` de 64 hexadecimales; `datos` JSONB sin
-  PII en claro (la cadena y el verificador se implementan en C2/C6).
+  PII en claro. El servicio C2 encadena cada evento y `verify_audit_chain` detecta
+  alteración o borrado de un evento intermedio. La cadena usa JSON canónico con
+  claves ordenadas; la alineación estricta con RFC 8785 queda para la integración
+  con el verificador externo (C6/V4).
+
+## C2 — autorización, bitácora y roles
+
+### Matriz de autorización (`app.modules.identidad.authz`)
+
+| Rol | Acciones |
+|---|---|
+| `estudiante` | `crear_solicitud`, `ver_expediente` (solo propio), `listar_cupos`, `agendar` (solo propio) |
+| `director` | `ver_expediente`, `revisar_curricular` |
+| `uar` | `ver_expediente`, `revisar_uar`, `subir_documento`, `confirmar_disponibilidad`, `gestionar_cupos`, `listar_cupos`, `agendar`, `entregar`, `subir_constancia_entrega` |
+| `senescyt` | solo `depositar_resolucion` (sin lectura de expedientes) |
+
+- Un estudiante que intenta ver/agendar un expediente ajeno recibe `False`; la API
+  debe traducirlo a `404` uniforme (anti-enumeración).
+- Las transiciones de estado y validaciones de motivo siguen en la API/servicio;
+  esta matriz no las duplica.
+- `puede(actor, accion, es_propietario=...)` y `autorizar(...)` son la API pública
+  para Alexander en C6.
+
+### Autenticación local (`passwords.py` + `sessions.py`)
+
+- **Contraseñas**: Argon2id (`argon2-cffi`, 64 MiB, 3 pasadas, paralelismo 4, sal
+  aleatoria de 16 bytes), longitud mínima 8; `verify_password` falla cerrado ante
+  hashes inválidos y `needs_rehash` permite actualizar parámetros.
+- **Sesiones**: token aleatorio de 32 bytes (`secrets.token_urlsafe`); se guarda
+  solo `SHA-256(token)` en `identidad.sesiones`, con `expira_en` y `revocada_en`.
+  `resolve_session` exige usuario activo, sesión no revocada y no vencida.
+- `create_session`, `resolve_session`, `revoke_session` y
+  `revoke_all_user_sessions` no hacen commit; C6 los conecta a endpoints/cookies
+  `HttpOnly`/`Secure`/`SameSite` y reemplaza las cabeceras demo.
+
+### Bitácora (`app.modules.auditoria.service`)
+
+```text
+prev_hash  = "0"*64 si es el primer evento; si no, event_hash del último evento
+event_hash = SHA-256( prev_hash + ":" + canonical_json(cuerpo) )
+cuerpo     = {seq, event_id, expediente_id, tipo, actor_id, actor_rol,
+              correlacion_id, datos, ocurrido_en, prev_hash}
+```
+
+- `append_event(session, ...)` toma `pg_advisory_xact_lock` para serializar
+  concurrencia, obtiene `seq` de la secuencia y no hace `commit` (el llamador
+  conserva la transacción de la operación de negocio).
+- `verify_audit_chain(session)` devuelve `{valid, total, broken_seq, reason}`.
+- Limitación conocida: borrar el **último** evento no se detecta solo con la
+  cadena; en producción se requiere un ancla externa (p. ej. hash publicado o
+  verificador independiente), previsto para la integración.
+
+### Roles de base de datos
+
+```bash
+# Desde la raíz del repo, con una base ya migrada:
+DATABASE_ADMIN_URL='postgresql+psycopg://retiro:retiro@127.0.0.1:55433/retiro_test' \
+ESPE_APP_PASSWORD='app_local_test_password' \
+ESPE_MIGRADOR_PASSWORD='migrador_local_test_password' \
+python scripts/db/roles.py
+
+ESPE_APP_URL='postgresql+psycopg://espe_app:app_local_test_password@127.0.0.1:55433/retiro_test' \
+python scripts/db/verificar_roles.py
+```
+
+- `espe_app`: sin `SUPERUSER`/`CREATEDB`/`CREATEROLE`/`BYPASSRLS`; `USAGE` en los
+  cuatro esquemas; `SELECT/INSERT/UPDATE` en tablas operativas; `SELECT/INSERT`
+  en `auditoria.eventos`; sin `UPDATE/DELETE/TRUNCATE` en auditoría; sin DDL.
+- `espe_migrador` (opcional): rol de migraciones; en una base nueva debe ser el
+  dueño de las tablas. El script no transfiere propiedad de tablas existentes.
+- Las pruebas `tests/seguridad/` aprovisionan ambos roles en la base desechable y
+  verifican los privilegios en vivo.
 
 ## Cómo ejecutar migraciones y pruebas
 
@@ -67,32 +152,34 @@ uv run --with-requirements requirements.txt alembic upgrade head
 uv run --with-requirements requirements.txt alembic check
 ```
 
-Probar el esquema:
+Probar todo (con base de datos):
 
 ```bash
 TEST_DATABASE_URL='postgresql+psycopg://retiro:retiro@127.0.0.1:55433/retiro_test' \
-  uv run --with-requirements requirements.txt pytest tests/db -v
+  uv run --with-requirements requirements.txt pytest -q
 ```
 
-Sin `TEST_DATABASE_URL`, las pruebas de `tests/db/` se omiten (`skip`) y la suite
-de Alexander sigue funcionando solo con memoria.
+Pruebas C1 + C2 (con base): `34 passed` (7 esquema, 5 autorización, 3 contraseñas,
+6 auditoría, 4 roles de BD, 2 sesiones, 7 API en memoria). Sin
+`TEST_DATABASE_URL`, las pruebas que requieren PostgreSQL se omiten y la suite de
+Alexander sigue funcionando: `15 passed, 19 skipped`.
 
-Resultado esperado: `7 passed` en `tests/db` y `7 passed, 7 skipped` en la suite
-completa cuando no hay base de datos configurada.
+## Decisiones y pendientes para C6 (integración)
 
-## Decisiones y pendientes para C2/C6
-
-- **Roles de base de datos**: la migración no crea `espe_app` ni `espe_migrador`.
-  En C2 se agregan scripts de aprovisionamiento, `REVOKE UPDATE, DELETE` sobre
-  `auditoria.eventos`, y la app usa `DATABASE_URL` sin DDL.
 - **Cripto**: no se crean aún tablas de perfiles/verificaciones; Stiven y Carlos
-  las incorporarán en la migración de integración (C2/V3).
+  las incorporarán en la migración de integración (V3/C6).
 - **Lotes de nómina SNIESE / conciliación**: por ahora `nomina` se representa como
   documento; el lote y su conciliación se modelan cuando exista el endpoint.
-- **Autenticación real**: `usuarios.password_hash` queda nulo para datos
-  sintéticos; C2 define Argon2id, sesiones/cookies y la matriz `rol × endpoint`.
-- **Integración de la API**: sustituir `Store` por repositorios SQLAlchemy y
-  mapear `case.appointment` a la cita `ACTIVA`; los endpoints y estados no cambian.
+- **Autenticación HTTP real**: C2 deja la política de autorización, Argon2id,
+  sesiones hasheadas y roles de BD; falta integrar endpoints de login/logout,
+  cookies `HttpOnly`/`Secure`/`SameSite`, rate limit/MFA y reemplazar
+  `X-Demo-User`/`X-Demo-Role` en `main.py` durante C6.
+- **Integración de la API**: sustituir `Store` por repositorios SQLAlchemy,
+  llamar a `append_event` en la misma transacción de cada operación y mapear
+  `case.appointment` a la cita `ACTIVA`; los endpoints y estados no cambian.
 - **Calendario versionado**: los feriados 2027 y cierres locales siguen en la API;
-  C2 puede normalizarlos en una tabla `calendario` versionada sin romper el
+  C3/C6 puede normalizarlos en una tabla `calendario` versionada sin romper el
   contrato.
+- **Auditoría RFC 8785**: la serialización canónica actual es JSON determinista
+  (claves ordenadas, sin espacios). La integración con el verificador externo
+  (Stiven) puede sustituirla por JCS RFC 8785 sin cambiar la tabla.
