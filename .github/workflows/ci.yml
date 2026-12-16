@@ -60,7 +60,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:16-alpine
+        image: public.ecr.aws/docker/library/postgres:16-alpine
         env:
           POSTGRES_USER: retiro
           POSTGRES_DB: retiro_test
@@ -81,6 +81,8 @@ jobs:
       ESPE_BACKUP_USE_DOCKER: "1"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Alias PostgreSQL image for backup tooling
+        run: docker image tag public.ecr.aws/docker/library/postgres:16-alpine postgres:16-alpine
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -104,7 +106,7 @@ jobs:
             -p 127.0.0.1:9009:8333 \
             -v "$PWD/infra/seaweedfs/entrypoint.sh:/etc/seaweedfs/entrypoint.sh:ro" \
             --entrypoint sh \
-            chrislusf/seaweedfs:latest /etc/seaweedfs/entrypoint.sh
+            ghcr.io/chrislusf/seaweedfs:latest /etc/seaweedfs/entrypoint.sh
           for _ in $(seq 1 30); do
             if curl -s -o /dev/null http://127.0.0.1:9009/ 2>/dev/null; then
               exit 0
