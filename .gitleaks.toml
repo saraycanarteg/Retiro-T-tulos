@@ -1,0 +1,16 @@
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Reviewed PR #3 false positive: empty S3 secret-key placeholder in the example environment file."
+condition = "AND"
+paths = ['''(^|/)\.env\.example$''']
+regexTarget = "match"
+regexes = ['''S3_SECRET_KEY=[ \t]*\r?\n''']
+
+[[allowlists]]
+description = "Reviewed PR #3 false positive: private_key is a Python object; this line selects its public curve metadata, not key material."
+condition = "AND"
+paths = ['''(^|/)backend/app/modules/cripto/pki_lab\.py$''']
+regexTarget = "line"
+regexes = ['''private_key\.curve,\s*ec\.SECP384R1''']

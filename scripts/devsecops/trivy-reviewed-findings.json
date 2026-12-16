@@ -1,0 +1,12 @@
+{
+  "policy": "Only an exact reviewed Dockerfile finding with the same file hash is advisory. The finding remains in the sanitized report; any changed Dockerfile or new finding blocks at HIGH/CRITICAL.",
+  "findings": [
+    {
+      "target": "frontend/Dockerfile",
+      "id": "DS-0002",
+      "severity": "HIGH",
+      "file_sha256": "6de300c4ea165a01f51cea5cb5f70956c95c750912c2d9be64c848f0e81fdd3a",
+      "reason": "Reviewed static-analysis false positive: the exact base image nginxinc/nginx-unprivileged:1.27-alpine reports Config.User=101 when inspected. The image scan also runs; update this exception if the base image or Dockerfile changes."
+    }
+  ]
+}
