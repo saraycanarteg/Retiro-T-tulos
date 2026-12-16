@@ -4,15 +4,14 @@
 La frase de respaldo se lee de la variable de entorno ESPE_BACKUP_PASSPHRASE
 (mínimo 12 caracteres); nunca se pasa por argumento de línea de comandos.
 
-Ejemplos:
-  ESPE_BACKUP_PASSPHRASE='frase-larga-de-respaldo' \
-  python scripts/db/backup_restore.py backup \
-    --database-url postgresql+psycopg://retiro:retiro@127.0.0.1:55433/retiro_test \
-    --output backups/retiro.rtb
+Ejemplos (preferir DSN en variables de entorno para no exponerlos en argv):
+  export ESPE_BACKUP_PASSPHRASE='frase-larga-de-respaldo'
+  export DATABASE_BACKUP_URL='postgresql+psycopg://retiro:retiro@127.0.0.1:55433/retiro_test'
+  python scripts/db/backup_restore.py backup --output backups/retiro.rtb
+  python scripts/db/backup_restore.py drill
 
-  ESPE_BACKUP_PASSPHRASE='frase-larga-de-respaldo' \
-  python scripts/db/backup_restore.py drill \
-    --source-url postgresql+psycopg://retiro:retiro@127.0.0.1:55433/retiro_test
+  export ESPE_RESTORE_URL='postgresql+psycopg://retiro:retiro@127.0.0.1:55433/retiro_restaurada'
+  python scripts/db/backup_restore.py restore --backup backups/retiro.rtb
 """
 from __future__ import annotations
 
@@ -25,6 +24,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "backend"))
+
+from sqlalchemy.engine import make_url  # noqa: E402
 
 from app.db.backup import (  # noqa: E402
     decrypt_backup,
@@ -71,7 +72,7 @@ def cmd_backup(args) -> int:
             {
                 "ok": True,
                 "file": str(output),
-                "format": "RTB1 (AES-256-GCM, clave Scrypt)",
+                "format": "RTB1/v1 (AES-256-GCM, clave Scrypt con parámetros versionados)",
                 "plaintext_bytes": len(plaintext),
                 "encrypted_bytes": len(encrypted),
                 "ciphertext_sha256": sha256(encrypted).hexdigest(),
@@ -83,15 +84,26 @@ def cmd_backup(args) -> int:
     return 0
 
 
+def _target_url(args) -> str:
+    url = args.target_url or os.getenv("ESPE_RESTORE_URL") or os.getenv("DATABASE_RESTORE_URL")
+    if not url:
+        raise BackupError(
+            "Indique --target-url o defina ESPE_RESTORE_URL/DATABASE_RESTORE_URL"
+        )
+    return url
+
+
 def cmd_restore(args) -> int:
     passphrase = _passphrase()
+    target_url = _target_url(args)
     blob = Path(args.backup).read_bytes()
     plaintext = decrypt_backup(blob, passphrase)
     with tempfile.TemporaryDirectory(prefix="retiro-restore-") as tmp:
         dump = Path(tmp) / "restore.pgcustom"
         dump.write_bytes(plaintext)
-        restore_database(args.target_url, dump, use_docker=args.docker or None)
-    print(json.dumps({"ok": True, "restored_to": args.target_url}, indent=2))
+        restore_database(target_url, dump, use_docker=args.docker or None)
+    redacted = make_url(target_url).render_as_string(hide_password=True)
+    print(json.dumps({"ok": True, "restored_to": redacted}, indent=2))
     return 0
 
 
@@ -120,7 +132,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_restore = sub.add_parser("restore", help="Descifra y restaura en una base existente")
     p_restore.add_argument("--backup", required=True)
-    p_restore.add_argument("--target-url", required=True)
+    p_restore.add_argument(
+        "--target-url",
+        default=None,
+        help="DSN destino; preferible usar ESPE_RESTORE_URL para no exponerlo en argv",
+    )
     p_restore.add_argument("--docker", action="store_true", help="Forzar pg_restore vía Docker")
     p_restore.set_defaults(func=cmd_restore)
 

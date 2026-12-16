@@ -49,6 +49,7 @@ def app_dsn(db_engine):
 @pytest.fixture
 def pg_client(app_dsn):
     app = create_app(app_dsn)
-    with TestClient(app) as client:
+    # HTTPS simulado para que la cookie Secure por defecto se comporte como en prod.
+    with TestClient(app, base_url="https://testserver") as client:
         yield client
     app.state.backend.close()

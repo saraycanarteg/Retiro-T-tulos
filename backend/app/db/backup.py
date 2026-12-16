@@ -19,6 +19,7 @@ import re
 import secrets
 import shutil
 import subprocess
+import sys
 import tempfile
 from datetime import date, datetime, time, timezone
 from decimal import Decimal
@@ -39,13 +40,17 @@ from sqlalchemy.orm import Session
 from .roles import to_psycopg_dsn
 
 BACKUP_MAGIC = b"RTB1"
+FORMAT_VERSION = 1
+KDF_ID_SCRYPT = 1
 SALT_BYTES = 16
 NONCE_BYTES = 12
 KEY_BYTES = 32
 MIN_PASSPHRASE_LENGTH = 12
-SCRYPT_N = 2**14
+SCRYPT_LOG2_N = 17
+SCRYPT_N = 1 << SCRYPT_LOG2_N
 SCRYPT_R = 8
 SCRYPT_P = 1
+PARAMS_BYTES = 5  # version, kdf_id, log2_n, r, p
 SCHEMAS = ("identidad", "expedientes", "agenda", "auditoria")
 _DB_NAME_RE = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
 _IDENT_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
@@ -59,21 +64,35 @@ class BackupAuthenticationError(BackupError):
     """Frase incorrecta, archivo alterado o formato inválido."""
 
 
-def _derive_key(passphrase: str, salt: bytes) -> bytes:
-    return Scrypt(salt=salt, length=KEY_BYTES, n=SCRYPT_N, r=SCRYPT_R, p=SCRYPT_P).derive(
+def _derive_key(
+    passphrase: str,
+    salt: bytes,
+    *,
+    log2_n: int = SCRYPT_LOG2_N,
+    r: int = SCRYPT_R,
+    p: int = SCRYPT_P,
+) -> bytes:
+    return Scrypt(salt=salt, length=KEY_BYTES, n=1 << log2_n, r=r, p=p).derive(
         passphrase.encode("utf-8")
     )
 
 
 def encrypt_backup(plaintext: bytes, passphrase: str) -> bytes:
-    """Cifra un dump binario con AES-256-GCM y clave derivada por Scrypt."""
+    """Cifra un dump binario con AES-256-GCM y clave derivada por Scrypt.
+
+    Header versionado (AAD completo): magic(4) || version(1) || kdf_id(1) ||
+    log2_n(1) || r(1) || p(1) || salt(16) || nonce(12) || ciphertext||tag.
+    """
     if not isinstance(passphrase, str) or len(passphrase) < MIN_PASSPHRASE_LENGTH:
         raise BackupError(
             f"La frase de respaldo debe tener al menos {MIN_PASSPHRASE_LENGTH} caracteres"
         )
     salt = secrets.token_bytes(SALT_BYTES)
     nonce = secrets.token_bytes(NONCE_BYTES)
-    header = BACKUP_MAGIC + salt + nonce
+    params = bytes(
+        [FORMAT_VERSION, KDF_ID_SCRYPT, SCRYPT_LOG2_N, SCRYPT_R, SCRYPT_P]
+    )
+    header = BACKUP_MAGIC + params + salt + nonce
     key = _derive_key(passphrase, salt)
     ciphertext = AESGCM(key).encrypt(nonce, plaintext, header)
     return header + ciphertext
@@ -81,20 +100,26 @@ def encrypt_backup(plaintext: bytes, passphrase: str) -> bytes:
 
 def decrypt_backup(blob: bytes, passphrase: str) -> bytes:
     """Descifra y autentica un archivo .rtb; falla cerrado ante cualquier altering."""
-    minimum = len(BACKUP_MAGIC) + SALT_BYTES + NONCE_BYTES + 16
+    minimum = len(BACKUP_MAGIC) + PARAMS_BYTES + SALT_BYTES + NONCE_BYTES + 16
     if not isinstance(blob, (bytes, bytearray)) or len(blob) < minimum:
         raise BackupAuthenticationError("Archivo de respaldo inválido o truncado")
     blob = bytes(blob)
     if blob[: len(BACKUP_MAGIC)] != BACKUP_MAGIC:
         raise BackupAuthenticationError("Formato de respaldo desconocido")
-    salt_start = len(BACKUP_MAGIC)
+    offset = len(BACKUP_MAGIC)
+    version, kdf_id, log2_n, r, p = blob[offset : offset + PARAMS_BYTES]
+    if version != FORMAT_VERSION or kdf_id != KDF_ID_SCRYPT:
+        raise BackupAuthenticationError("Versión o KDF de respaldo no soportados")
+    if not (10 <= log2_n <= 22 and 1 <= r <= 32 and 1 <= p <= 16):
+        raise BackupAuthenticationError("Parámetros KDF de respaldo inválidos")
+    salt_start = offset + PARAMS_BYTES
     nonce_start = salt_start + SALT_BYTES
     ct_start = nonce_start + NONCE_BYTES
     salt = blob[salt_start:nonce_start]
     nonce = blob[nonce_start:ct_start]
     header = blob[:ct_start]
     try:
-        key = _derive_key(str(passphrase), salt)
+        key = _derive_key(str(passphrase), salt, log2_n=log2_n, r=r, p=p)
         return AESGCM(key).decrypt(nonce, blob[ct_start:], header)
     except InvalidTag as exc:
         raise BackupAuthenticationError(
@@ -288,13 +313,21 @@ def _local_conn_dsn(database_url: str) -> str:
     )
 
 
+def _minimal_env(password: str) -> dict[str, str]:
+    """Entorno mínimo para subprocesos: nunca hereda ESPE_BACKUP_PASSPHRASE."""
+    env = {"PGPASSWORD": password, "PATH": os.environ.get("PATH", "")}
+    for key in ("HOME", "LANG", "LC_ALL", "TMPDIR", "DOCKER_CONFIG", "XDG_RUNTIME_DIR"):
+        if key in os.environ:
+            env[key] = os.environ[key]
+    return env
+
+
 def _docker_base(parts: dict[str, Any], image: str) -> tuple[list[str], str, dict[str, str]]:
     if shutil.which("docker") is None:
         raise BackupError(
             "No se encontró pg_dump/pg_restore local ni Docker para respaldar/restaurar"
         )
-    env = os.environ.copy()
-    env["PGPASSWORD"] = parts["password"]
+    env = _minimal_env(parts["password"])
     if _is_local_host(parts["host"]):
         network = ["--network", "host"]
         host = "127.0.0.1"
@@ -302,7 +335,7 @@ def _docker_base(parts: dict[str, Any], image: str) -> tuple[list[str], str, dic
         network = []
         host = parts["host"]
     return (
-        ["docker", "run", "--rm", *network, "-e", "PGPASSWORD", *[]],
+        ["docker", "run", "--rm", *network, "-e", "PGPASSWORD"],
         host,
         env,
     )
@@ -322,8 +355,7 @@ def dump_database(
     parts = _pg_parts(database_url)
 
     if binary is not None:
-        env = os.environ.copy()
-        env["PGPASSWORD"] = parts["password"]
+        env = _minimal_env(parts["password"])
         _run(
             [
                 binary,
@@ -384,8 +416,7 @@ def restore_database(
     parts = _pg_parts(target_url)
 
     if binary is not None:
-        env = os.environ.copy()
-        env["PGPASSWORD"] = parts["password"]
+        env = _minimal_env(parts["password"])
         _run(
             [
                 binary,
@@ -510,7 +541,7 @@ def run_restore_drill(
         result: dict[str, Any] = {
             "ok": bool(comparison["equal"] and audit["valid"]),
             "backup": {
-                "format": "RTB1 (AES-256-GCM, clave Scrypt)",
+                "format": "RTB1/v1 (AES-256-GCM, clave Scrypt con parámetros versionados)",
                 "encrypted_bytes": len(encrypted),
                 "ciphertext_sha256": sha256(encrypted).hexdigest(),
                 "plaintext_sha256": plaintext_hash,
@@ -529,12 +560,18 @@ def run_restore_drill(
             tmpdir = None
         return result
     finally:
+        cleanup_errors: list[str] = []
         if target_engine is not None:
             target_engine.dispose()
         if target_created and cleanup_target:
             try:
                 drop_database(admin, target_db_name)
-            except Exception:
-                pass
+            except Exception as exc:
+                cleanup_errors.append(f"no se pudo eliminar la base {target_db_name}: {exc}")
         if tmpdir is not None:
-            shutil.rmtree(tmpdir, ignore_errors=True)
+            try:
+                shutil.rmtree(tmpdir)
+            except Exception as exc:
+                cleanup_errors.append(f"no se pudo eliminar el temporal {tmpdir}: {exc}")
+        if cleanup_errors and sys.exc_info()[0] is None:
+            raise BackupError("Limpieza incompleta del simulacro: " + "; ".join(cleanup_errors))

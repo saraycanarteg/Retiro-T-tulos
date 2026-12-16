@@ -172,6 +172,36 @@ def test_actor_rol_invalido_y_fechas_sin_zona_se_rechazan(db_engine):
             )
 
 
+def test_uuid_mayusculas_o_compactas_se_canonicalizan(db_engine):
+    uid, case_id = _user_and_case(db_engine)
+    upper = case_id.upper()
+    compact = case_id.replace("-", "")
+    with Session(db_engine) as session:
+        event = append_event(
+            session,
+            tipo="solicitud",
+            actor_id=uid,
+            actor_rol="estudiante",
+            expediente_id=upper,
+            correlacion_id=compact,
+            datos={"ok": True},
+        )
+        session.commit()
+        assert event["expediente_id"] == case_id
+        assert event["correlacion_id"] == case_id
+        result = verify_audit_chain(session)
+        assert result.valid is True
+        assert result.broken_seq is None
+        with pytest.raises(ValueError):
+            append_event(
+                session,
+                tipo="x",
+                actor_id=uid,
+                actor_rol="estudiante",
+                expediente_id="no-es-uuid",
+            )
+
+
 def test_formula_de_hash_es_reproducible():
     body = {
         "seq": 1,

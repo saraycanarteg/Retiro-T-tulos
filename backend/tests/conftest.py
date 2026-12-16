@@ -10,6 +10,7 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import create_engine, text
+from sqlalchemy.engine import make_url
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 
@@ -38,6 +39,20 @@ def db_engine():
     if not url:
         pytest.skip(
             "Defina TEST_DATABASE_URL para ejecutar las pruebas de integración PostgreSQL"
+        )
+
+    dbname = (make_url(url).database or "").lower()
+    if "test" not in dbname and os.getenv("ESPE_ALLOW_NON_TEST_DB", "0") != "1":
+        raise RuntimeError(
+            "TEST_DATABASE_URL debe apuntar a una base de pruebas (nombre con 'test'); "
+            "use ESPE_ALLOW_NON_TEST_DB=1 solo si acepta borrar sus esquemas"
+        )
+    if os.getenv("ESPE_ALLOW_NON_TEST_DB", "0") == "1" and "test" not in dbname:
+        import warnings
+
+        warnings.warn(
+            "Pruebas de integración sobre base NO desechable por ESPE_ALLOW_NON_TEST_DB=1",
+            RuntimeWarning,
         )
 
     engine = create_engine(url, future=True)

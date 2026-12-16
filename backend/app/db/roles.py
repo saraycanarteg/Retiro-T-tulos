@@ -7,9 +7,11 @@ Uso típico (dueño/superusuario):
     python scripts/db/roles.py
 
 `espe_app` (rol de la API) no puede hacer DDL ni UPDATE/DELETE sobre
-auditoria.eventos. `espe_migrador` es opcional y está pensado para ejecutar
-Alembic en una base nueva; en bases existentes la propiedad de tablas debe
-transferirla el DBA si corresponde.
+auditoria.eventos, y solo tiene los privilegios por tabla que usa la API
+(identidad.usuarios/roles_asignados son de solo lectura). `espe_migrador` es
+opcional: debe ejecutarse después de migrar; para una base nueva, migrar primero
+como dueño/superusuario y luego aprovisionar. En bases existentes la propiedad
+de tablas debe transferirla el DBA si corresponde.
 """
 from __future__ import annotations
 
@@ -21,8 +23,36 @@ MIGRADOR_ROLE = "espe_migrador"
 SCHEMAS_OPERATIVOS = ("identidad", "expedientes", "agenda")
 SCHEMA_AUDITORIA = "auditoria"
 
+# Privilegios mínimos por tabla para espe_app (la API no crea usuarios ni roles).
+APP_TABLE_PRIVILEGES: dict[str, tuple[str, ...]] = {
+    "identidad.usuarios": ("SELECT",),
+    "identidad.roles_asignados": ("SELECT",),
+    "identidad.sesiones": ("SELECT", "INSERT", "UPDATE"),
+    "expedientes.carreras": ("SELECT", "INSERT", "UPDATE"),
+    "expedientes.expedientes": ("SELECT", "INSERT", "UPDATE"),
+    "expedientes.revisiones": ("SELECT", "INSERT"),
+    "expedientes.documentos": ("SELECT", "INSERT"),
+    "expedientes.entregas": ("SELECT", "INSERT", "UPDATE"),
+    "agenda.sedes": ("SELECT", "INSERT", "UPDATE"),
+    # UPDATE requerido por SELECT ... FOR UPDATE en reservar_cupo.
+    "agenda.cupos": ("SELECT", "INSERT", "UPDATE"),
+    "agenda.cierres": ("SELECT", "INSERT", "UPDATE"),
+    "agenda.citas": ("SELECT", "INSERT", "UPDATE"),
+    "agenda.reagendamientos": ("SELECT", "INSERT"),
+    "agenda.calendario_versiones": ("SELECT", "INSERT", "UPDATE"),
+    "agenda.feriados": ("SELECT", "INSERT"),
+    "auditoria.eventos": ("SELECT", "INSERT"),
+}
+
 _NEGATIVE_CHECKS = {
     "ddl_denegado": "CREATE TABLE identidad._permiso_ddl (id integer)",
+    "temp_table_denegado": "CREATE TEMP TABLE _permiso_temp (id integer)",
+    "update_usuarios_denegado": "UPDATE identidad.usuarios SET activo = activo WHERE false",
+    "insert_roles_denegado": (
+        "INSERT INTO identidad.roles_asignados (usuario_id, rol) "
+        "SELECT id, 'uar' FROM identidad.usuarios WHERE false"
+    ),
+    "delete_expedientes_denegado": "DELETE FROM expedientes.expedientes WHERE false",
     "update_auditoria_denegado": "UPDATE auditoria.eventos SET tipo = tipo WHERE false",
     "delete_auditoria_denegado": "DELETE FROM auditoria.eventos WHERE false",
     "truncate_auditoria_denegado": "TRUNCATE TABLE auditoria.eventos",
@@ -30,6 +60,7 @@ _NEGATIVE_CHECKS = {
 _POSITIVE_CHECKS = {
     "lectura_auditoria_permitida": "SELECT 1 FROM auditoria.eventos LIMIT 1",
     "lectura_expedientes_permitida": "SELECT 1 FROM expedientes.expedientes LIMIT 1",
+    "lectura_usuarios_permitida": "SELECT 1 FROM identidad.usuarios LIMIT 1",
 }
 
 
@@ -77,58 +108,50 @@ def provision_roles(
         app = sql.Identifier(APP_ROLE)
 
         _ensure_role(conn, APP_ROLE, app_password)
+        # La base no debe conservar CONNECT/TEMPORARY por defecto para PUBLIC.
+        conn.execute(sql.SQL("REVOKE ALL ON DATABASE {} FROM PUBLIC").format(db))
         conn.execute(sql.SQL("REVOKE ALL ON DATABASE {} FROM {}").format(db, app))
         conn.execute(sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(db, app))
 
         for schema in (*SCHEMAS_OPERATIVOS, SCHEMA_AUDITORIA):
             sch = sql.Identifier(schema)
+            conn.execute(sql.SQL("REVOKE ALL ON SCHEMA {} FROM PUBLIC").format(sch))
             conn.execute(sql.SQL("REVOKE ALL ON SCHEMA {} FROM {}").format(sch, app))
             conn.execute(sql.SQL("GRANT USAGE ON SCHEMA {} TO {}").format(sch, app))
-
-        for schema in SCHEMAS_OPERATIVOS:
-            sch = sql.Identifier(schema)
+            conn.execute(
+                sql.SQL("REVOKE ALL ON ALL TABLES IN SCHEMA {} FROM PUBLIC").format(sch)
+            )
             conn.execute(
                 sql.SQL("REVOKE ALL ON ALL TABLES IN SCHEMA {} FROM {}").format(sch, app)
             )
             conn.execute(
-                sql.SQL(
-                    "GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA {} TO {}"
-                ).format(sch, app)
+                sql.SQL("REVOKE ALL ON ALL SEQUENCES IN SCHEMA {} FROM PUBLIC").format(sch)
             )
             conn.execute(
-                sql.SQL(
-                    "REVOKE ALL ON ALL SEQUENCES IN SCHEMA {} FROM {}"
-                ).format(sch, app)
-            )
-            conn.execute(
-                sql.SQL(
-                    "GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA {} TO {}"
-                ).format(sch, app)
+                sql.SQL("REVOKE ALL ON ALL SEQUENCES IN SCHEMA {} FROM {}").format(
+                    sch, app
+                )
             )
 
-        audit_schema = sql.Identifier(SCHEMA_AUDITORIA)
-        conn.execute(
-            sql.SQL("REVOKE ALL ON ALL TABLES IN SCHEMA {} FROM PUBLIC").format(
-                audit_schema
+        # Privilegios explícitos por tabla: nada de escritura sobre usuarios/roles.
+        for qualified_name, privileges in APP_TABLE_PRIVILEGES.items():
+            schema, table = qualified_name.split(".", 1)
+            if schema not in (*SCHEMAS_OPERATIVOS, SCHEMA_AUDITORIA):
+                raise ValueError(f"Esquema no permitido: {schema}")
+            conn.execute(
+                sql.SQL("GRANT {} ON TABLE {}.{} TO {}").format(
+                    sql.SQL(", ".join(privileges)),
+                    sql.Identifier(schema),
+                    sql.Identifier(table),
+                    app,
+                )
             )
-        )
-        conn.execute(
-            sql.SQL("REVOKE ALL ON ALL TABLES IN SCHEMA {} FROM {}").format(
-                audit_schema, app
-            )
-        )
-        conn.execute(
-            sql.SQL("GRANT SELECT, INSERT ON TABLE auditoria.eventos TO {}").format(app)
-        )
-        conn.execute(
-            sql.SQL("REVOKE ALL ON ALL SEQUENCES IN SCHEMA {} FROM {}").format(
-                audit_schema, app
-            )
-        )
+
+        # La API solo necesita la secuencia de auditoría para append_event.
         conn.execute(
             sql.SQL(
                 "GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA {} TO {}"
-            ).format(audit_schema, app)
+            ).format(sql.Identifier(SCHEMA_AUDITORIA), app)
         )
 
         if migrador_password:
@@ -140,16 +163,8 @@ def provision_roles(
                 conn.execute(
                     sql.SQL("GRANT USAGE, CREATE ON SCHEMA {} TO {}").format(sch, mig)
                 )
-                conn.execute(
-                    sql.SQL(
-                        "GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA {} TO {}"
-                    ).format(sch, mig)
-                )
-                conn.execute(
-                    sql.SQL(
-                        "GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA {} TO {}"
-                    ).format(sch, mig)
-                )
+            # No se conceden DML sobre tablas existentes: el migrador solo tiene
+            # DDL; para alterar tablas existentes debe ser su dueño (lo define el DBA).
 
         return {
             "database": dbname,

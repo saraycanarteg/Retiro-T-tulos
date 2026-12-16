@@ -97,7 +97,7 @@ def test_migracion_crea_esquemas_y_tablas_esperadas(db_engine):
         revision = conn.execute(
             text("SELECT version_num FROM public.alembic_version")
         ).scalar_one()
-    assert revision == "0003_calendario"
+    assert revision == "0004_endurecimiento"
 
 
 def test_estado_de_expediente_y_roles_validos(db_engine):

@@ -23,6 +23,10 @@ class Accion(str, Enum):
     AGENDAR = "agendar"
     ENTREGAR = "entregar"
     SUBIR_CONSTANCIA_ENTREGA = "subir_constancia_entrega"
+    REINGRESAR = "reingresar"
+    ASIGNAR_DIRECTOR = "asignar_director"
+    GESTIONAR_CALENDARIO = "gestionar_calendario"
+    GESTIONAR_SEDES = "gestionar_sedes"
 
 
 @dataclass(frozen=True)
@@ -37,7 +41,7 @@ class PermisoDenegado(PermissionError):
 
 # Acciones que un estudiante solo puede ejecutar sobre su propio expediente.
 ACCIONES_CON_PROPIEDAD = frozenset(
-    {Accion.VER_EXPEDIENTE, Accion.AGENDAR}
+    {Accion.VER_EXPEDIENTE, Accion.AGENDAR, Accion.REINGRESAR}
 )
 
 PERMISOS_POR_ROL: dict[str, frozenset[Accion]] = {
@@ -47,6 +51,7 @@ PERMISOS_POR_ROL: dict[str, frozenset[Accion]] = {
             Accion.VER_EXPEDIENTE,
             Accion.LISTAR_CUPOS,
             Accion.AGENDAR,
+            Accion.REINGRESAR,
         }
     ),
     "director": frozenset(
@@ -66,6 +71,9 @@ PERMISOS_POR_ROL: dict[str, frozenset[Accion]] = {
             Accion.AGENDAR,
             Accion.ENTREGAR,
             Accion.SUBIR_CONSTANCIA_ENTREGA,
+            Accion.ASIGNAR_DIRECTOR,
+            Accion.GESTIONAR_CALENDARIO,
+            Accion.GESTIONAR_SEDES,
         }
     ),
     # El depósito externo es de escritura ciega: solo puede depositar resoluciones.

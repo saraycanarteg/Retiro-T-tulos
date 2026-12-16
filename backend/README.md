@@ -1,15 +1,32 @@
 # Backend — API del prototipo
 
-FastAPI + Pydantic. Funciona en dos modos con el mismo contrato:
+FastAPI + Pydantic. La misma API funciona en dos modos:
 
-- **Memoria (por defecto):** para pruebas rápidas y demo sin base de datos. Las
-  cabeceras `X-Demo-User` / `X-Demo-Role` identifican al actor; los datos se
-  pierden al detener el proceso.
-- **PostgreSQL (C6):** `create_app(database_url)` o variable `RETIRO_DB_URL`.
-  Usa el esquema/migraciones de `app/db`, sesiones con cookie/Bearer, RBAC,
-  auditoría encadenada, calendario versionado y reservas transaccionales.
+- **PostgreSQL (recomendado, C6):** `create_app(database_url)` o variable
+  `RETIRO_DB_URL`. Usa el esquema/migraciones de `app/db`, sesiones con cookie o
+  Bearer, RBAC, auditoría encadenada, calendario versionado y reservas
+  transaccionales.
+- **Memoria (solo demo/tests):** módulo `app.main:app` o
+  `create_app(demo=True)` / `ESPE_DEMO_MODE=1`. Usa cabeceras demo
+  `X-Demo-User` / `X-Demo-Role`; sin autenticación real. Si se arranca la fábrica
+  `create_app()` sin `RETIRO_DB_URL` ni `ESPE_DEMO_MODE=1`, falla al iniciar.
+
+Requisitos: Python 3.11+ (probado en 3.12/3.13/3.14) y, para PostgreSQL, Docker
+o los binarios cliente de PostgreSQL 16 (`pg_dump`/`pg_restore`).
 
 ## Ejecución local
+
+Linux/macOS:
+
+```bash
+python3 -m venv .venv
+. .venv/bin/activate
+pip install -r requirements.txt
+pytest -q
+uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+Windows PowerShell:
 
 ```powershell
 py -3.12 -m venv .venv
@@ -18,82 +35,133 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-Abrir http://127.0.0.1:8000/docs. En modo memoria, las operaciones protegidas
-requieren `X-Demo-User` y `X-Demo-Role` (`estudiante`, `director`, `uar`,
-`senescyt`).
+Abrir http://127.0.0.1:8000/docs. `app.main:app` es el modo memoria demo: las
+operaciones protegidas requieren `X-Demo-User` y `X-Demo-Role` (`estudiante`,
+`director`, `uar`, `senescyt`).
 
 ## Modo PostgreSQL
 
-Requisitos: PostgreSQL 16 (o 17) y las dependencias de `requirements.txt`.
-Migrar y aprovisionar roles (ver `app/db/README.md`):
+Con `uv` desde la raíz del repositorio no hace falta activar el venv:
 
 ```bash
+# 1. Base desechable (puerto libre; ejemplo 55433)
+docker run --rm -d --name retiro-db \
+  -e POSTGRES_USER=retiro -e POSTGRES_PASSWORD=retiro -e POSTGRES_DB=retiro_test \
+  -p 55433:5432 postgres:16-alpine
+
+# 2. Migrar
 cd backend
-export DATABASE_MIGRATION_URL='postgresql+psycopg://retiro:retiro@127.0.0.1:55433/retiro_test'
-uv run --with-requirements requirements.txt alembic upgrade head
+DATABASE_MIGRATION_URL='postgresql+psycopg://retiro:retiro@127.0.0.1:55433/retiro_test' \
+  uv run --with-requirements requirements.txt alembic upgrade head
 cd ..
-DATABASE_ADMIN_URL="$DATABASE_MIGRATION_URL" \
-  ESPE_APP_PASSWORD='app_local_test_password' \
-  python scripts/db/roles.py
-DATABASE_ADMIN_URL="$DATABASE_MIGRATION_URL" \
-  ESPE_DEMO_PASSWORD='Demo-segura-2026' \
-  python scripts/db/seed_demo.py
-```
 
-Arrancar la API con el rol de mínimo privilegio `espe_app`:
+# 3. Roles de mínimo privilegio (después de migrar)
+DATABASE_ADMIN_URL='postgresql+psycopg://retiro:retiro@127.0.0.1:55433/retiro_test' \
+ESPE_APP_PASSWORD='app_local_test_password' \
+  uv run --with-requirements backend/requirements.txt python scripts/db/roles.py
 
-```bash
+# 4. Usuarios sintéticos de demo (password de ESPE_DEMO_PASSWORD)
+DATABASE_ADMIN_URL='postgresql+psycopg://retiro:retiro@127.0.0.1:55433/retiro_test' \
+ESPE_DEMO_PASSWORD='Demo-segura-2026' \
+  uv run --with-requirements backend/requirements.txt python scripts/db/seed_demo.py
+
+# 5. API con rol espe_app
 cd backend
 RETIRO_DB_URL='postgresql+psycopg://espe_app:app_local_test_password@127.0.0.1:55433/retiro_test' \
-  uv run --with-requirements requirements.txt uvicorn app.main:create_app --factory --host 127.0.0.1 --port 8000
+  uv run --with-requirements requirements.txt uvicorn app.main:create_app --factory \
+  --host 127.0.0.1 --port 8000
 ```
+
+`espe_app` no puede hacer DDL, no puede modificar `identidad.usuarios` ni
+`identidad.roles_asignados`, y solo tiene `SELECT`/`INSERT` sobre
+`auditoria.eventos` (ver `scripts/db/verificar_roles.py`). Si se agregan tablas
+con una migración nueva, volver a ejecutar `scripts/db/roles.py`.
+`espe_migrador` (opcional) solo recibe DDL; para alterar tablas existentes debe
+ser su dueño (transferencia por el DBA).
 
 ### Autenticación
 
 - `POST /auth/login` con `{"usuario": "...", "password": "..."}` devuelve
   `{usuario, rol, token, expires_in}` y fija cookie `sesion` (`HttpOnly`,
-  `SameSite=Lax`, `Secure` si `ESPE_COOKIE_SECURE=1`). Enviar luego
-  `Authorization: Bearer <token>` o la cookie.
-- `POST /auth/logout` revoca la sesión y limpia la cookie.
-- `GET /auth/me` devuelve `{id, rol}`.
-- Mientras `ESPE_ALLOW_DEMO_AUTH` no sea `0`, también se aceptan
-  `X-Demo-User`/`X-Demo-Role` si el usuario y rol existen en la base (útil para
-  pruebas manuales y Lazo). En producción debe deshabilitarse.
-- Usuarios de demo creados por `scripts/db/seed_demo.py`:
-  `estudiante1`, `estudiante2`, `director1`, `uar1`, `senescyt1` con la
-  contraseña de `ESPE_DEMO_PASSWORD`.
+  `SameSite=Lax`, **`Secure` por defecto**). Enviar luego
+  `Authorization: Bearer <token>` o la cookie. Para HTTP local sin TLS, iniciar
+  con `ESPE_COOKIE_SECURE=0` (el token Bearer sigue funcionando).
+- `POST /auth/logout` revoca la sesión y limpia la cookie con los mismos
+  atributos. `GET /auth/me` devuelve `{id, rol}`.
+- **Las cabeceras demo están deshabilitadas por defecto en PostgreSQL.** Solo se
+  aceptan si `ESPE_ALLOW_DEMO_AUTH=1` (o `create_app(..., allow_demo_auth=True)`)
+  y el usuario/rol existen en la base; es un opt-in exclusivo de desarrollo.
+- Usuarios de demo: `estudiante1`, `estudiante2`, `director1`, `uar1`,
+  `senescyt1` con `ESPE_DEMO_PASSWORD`.
+- Un usuario con varios roles inicia sesión con la precedencia determinista
+  `estudiante > director > uar > senescyt`; las cabeceras demo (si están
+  habilitadas) permiten elegir otro rol asignado.
 
-### Operación y auditoría
+### RBAC, operación y auditoría
 
-- Cada operación de escritura (`solicitud`, revisión curricular/UAR, depósito,
-  confirmación, cita, entrega, constancia, cupo, cierre, inicio de sesión) se
-  registra en `auditoria.eventos` dentro de la misma transacción de negocio.
-- `GET /cases/{id}` para `uar` devuelve `documents`, `history`, `recipient` y
-  `delivery_certificate`; para `estudiante` solo si es su expediente (ajeno =
-  `404`); `director` puede leer; `senescyt` nunca lee (`403`).
-- RBAC: estudiante solo su expediente; director solo revisión curricular; UAR
-  revisión UAR, carga de documentos no-resolución, confirmación, cupos, agenda,
-  entrega y constancia; SENESCYT solo depósito de `resolucion`.
-- Agenda: `POST /slots` y `POST /calendar/closures` usan el calendario/trigger
-  de C3 (07:00–16:00 local de la sede, feriados 2027 de respaldo, cierres);
-  `POST /cases/{id}/appointment` usa `reservar_cupo` (FOR UPDATE + motivo
-  obligatorio para reagendar); no se duplican reservas del mismo cupo.
+- Estudiante: crea solicitudes, ve/agenda/reingresa solo su expediente.
+- Director: solo carreras donde está asignado (`PUT /careers/{nombre}/director`
+  con UAR); otro director recibe `404`.
+- UAR: revisión UAR, carga de documentos no-resolución, confirmación, sedes,
+  cupos, cierres, asignación de director, calendario versionado, agenda, entrega
+  y constancia. No asigna su propio rol ni cambia usuarios.
+- SENESCYT: solo depósito de `resolucion`; no lee expedientes.
+- Cada escritura (`solicitud`, revisión, reingreso, depósito, confirmación,
+  aviso, cita, entrega, entrega rechazada, constancia, cupo, cierre, sede,
+  calendario, asignación de director, inicio de sesión) llama a `append_event`
+  dentro de la misma transacción de negocio.
+- `GET /cases/{id}` para UAR devuelve `documents`, `history`, `recipient`,
+  `delivery_certificate` y `appointment` (activo o `null` tras la entrega).
+- Rechazo de entrega: `POST /cases/{id}/deliver` con `identity_checked=false` o
+  estado inválido registra `entrega_rechazada` con motivo (`reason` opcional) y
+  responde `409`. La constancia debe ser un PDF básico (`file_name .pdf` y
+  contenido que empiece con `%PDF-`); el almacenamiento sigue siendo simulado.
+- `POST /cases/{id}/resubmit`: el estudiante reingresa un expediente `DETENIDO` a
+  `SOLICITADO` (impedimento curricular) o `CURRICULO_APROBADO` (impedimento UAR)
+  sin borrar revisiones ni historial.
+- `POST /sites`, `POST /calendar/versions`, `POST /calendar/versions/{id}/publish`
+  y `POST /calendar/closures` (con `fuente`): calendario anual versionado con
+  feriados nacionales/provincia/cantón/sede, auditoría y validación de que un
+  cambio de horario/zona no invalide cupos existentes.
+- `POST /slots`, `POST /cases/{id}/appointment`: reserva atómica con `FOR UPDATE`;
+  mismo cupo activo es idempotente (sin evento nuevo); reagendar exige motivo y
+  conserva `agenda.reagendamientos`.
 
 ## Alcance y límites
 
-- Modo memoria: cabeceras demo sin autenticación real; datos efímeros.
-- Modo PostgreSQL: verificación criptográfica de resoluciones sigue siendo la
-  verificación demo de integridad (`expected_hash`); falta integrar el verificador
-  PKI/OCSP de Stiven antes de producción. El depósito conserva metadatos y hash,
-  no archivos binarios reales (no hay MinIO aún). La confirmación y el aviso son
-  simulados; no hay notificaciones externas.
-- No exponer el modo demo a Internet. Usar datos sintéticos y certificados de
-  prueba; nunca documentos reales ni contraseñas reales.
+- El flujo real ordinario de la ESPE es el auto-registro en SNIESE; la resolución
+  SENESCYT simulada representa el caso excepcional/legalización, no el flujo
+  ordinario. Validar formatos y competencias con las entidades antes de producción.
+- No existen aún los roles reales Secretario Académico ni separación Director /
+  Secretario / UREG; el prototipo consolida la certificación en Director y UAR.
+- No se valida elegibilidad CES de la carrera (`ces_estado` existe en BD pero la
+  API crea carreras como `vigente`), no hay copia provisional con marca de agua,
+  ni bóveda LOPDP.
+- Verificación criptográfica de resoluciones: sigue siendo la comprobación demo
+  de integridad (`expected_hash`); el verificador PKI/PAdES/OCSP de Stiven y el
+  almacenamiento privado real (MinIO) están pendientes. Los campos
+  `estado_verificacion`/`detalle_verificacion` ya existen.
+- Sin MFA/TOTP, rate limit, rotación de sesión ni CSRF explícito (solo
+  `SameSite=Lax` + cookie `Secure`); el token también se devuelve en JSON para
+  clientes Bearer. Producción debe deshabilitar cualquier auth demo y usar TLS.
+- La cadena de auditoría es service-enforced (la BD valida formato hex); detecta
+  alteraciones/borrados intermedios, no la eliminación del último evento sin un
+  ancla externa. La serialización canónica es JSON determinista, no RFC 8785
+  estricto.
+- Modo memoria: sin login/sesiones reales, sin calendario configurable (fijo
+  2027/Guayaquil) y con diferencias de alcance (no aplica director por carrera ni
+  PDF); usar solo para demo/tests.
+- El lockfile se compila para Windows (`colorama` incluido); en Linux funciona
+  igual salvo esa dependencia opcional. `pg_dump`/`pg_restore` vía Docker usa
+  `--network host`, válido en Linux; en Windows/macOS usar binarios locales o
+  Docker Desktop con ajuste de red.
 
 ## Pruebas
 
-- Sin `TEST_DATABASE_URL`: suite en memoria + unitarias → `19 passed, 33 skipped`.
-- Con PostgreSQL desechable (`TEST_DATABASE_URL`): `52 passed` (incluye
-  integración API+PostgreSQL con rol `espe_app`, login/logout, flujo completo,
-  RBAC, agenda, auditoría y respaldos).
-- Contrato OpenAPI regenerado en `openapi.json` (`0.3.0`, 14 paths).
+- Sin `TEST_DATABASE_URL`: `19 passed, 37 skipped`.
+- Con PostgreSQL 16 desechable (`TEST_DATABASE_URL` con nombre de base que
+  contenga `test`; el fixture se niega a borrar esquemas de otras bases):
+  `56 passed`, incluidos API+PostgreSQL con rol `espe_app`, login/logout,
+  reingreso, director por carrera, calendario/sedes, agenda, auditoría, roles,
+  respaldos cifrados y restauración aislada.
+- OpenAPI regenerado en `openapi.json` (`0.4.0`, 19 paths).

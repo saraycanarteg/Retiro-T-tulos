@@ -71,6 +71,13 @@ def _format_ts(value: datetime) -> str:
     return _to_utc(value).isoformat(timespec="microseconds").replace("+00:00", "Z")
 
 
+def _canonical_uuid(value: UUID | str, field_name: str) -> str:
+    try:
+        return str(UUID(str(value)))
+    except (ValueError, AttributeError) as exc:
+        raise ValueError(f"{field_name} debe ser un UUID válido") from exc
+
+
 def _body(
     *,
     seq: int,
@@ -86,12 +93,20 @@ def _body(
 ) -> dict[str, Any]:
     return {
         "seq": seq,
-        "event_id": str(event_id),
-        "expediente_id": str(expediente_id) if expediente_id is not None else None,
+        "event_id": _canonical_uuid(event_id, "event_id"),
+        "expediente_id": (
+            _canonical_uuid(expediente_id, "expediente_id")
+            if expediente_id is not None
+            else None
+        ),
         "tipo": tipo,
         "actor_id": actor_id,
         "actor_rol": actor_rol,
-        "correlacion_id": str(correlacion_id) if correlacion_id is not None else None,
+        "correlacion_id": (
+            _canonical_uuid(correlacion_id, "correlacion_id")
+            if correlacion_id is not None
+            else None
+        ),
         "datos": datos,
         "ocurrido_en": _format_ts(ocurrido_en),
         "prev_hash": prev_hash,
@@ -175,14 +190,14 @@ def append_event(
         ),
         {
             "seq": seq,
-            "event_id": str(event_uuid),
-            "expediente_id": str(expediente_id) if expediente_id is not None else None,
+            "event_id": body["event_id"],
+            "expediente_id": body["expediente_id"],
             "tipo": tipo,
             "actor_id": actor_id,
             "actor_rol": actor_rol,
-            "correlacion_id": str(correlacion_id) if correlacion_id is not None else None,
+            "correlacion_id": body["correlacion_id"],
             "datos": canonical_json(datos),
-            "ocurrido_en": _format_ts(ocurrido_en),
+            "ocurrido_en": body["ocurrido_en"],
             "prev_hash": prev_hash,
             "event_hash": event_hash,
         },

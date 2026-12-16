@@ -1,16 +1,18 @@
 """API del prototipo de emisión y retiro de títulos.
 
-`app` usa el backend en memoria (modo demo/pruebas). `create_app(database_url)`
-construye la misma API sobre PostgreSQL con sesiones, RBAC, auditoría y agenda
-versionada (C6).
+`app` usa el backend en memoria (modo demo explícito). `create_app(database_url)`
+o `RETIRO_DB_URL=...` construye la misma API sobre PostgreSQL con sesiones, RBAC,
+auditoría, calendario versionado y agenda (C6).
 """
 import os
-from datetime import date, datetime
+from datetime import date, datetime, time
 from typing import Annotated, Literal
+from uuid import UUID
+from zoneinfo import ZoneInfo
 
 from fastapi import Depends, FastAPI, Response
 from fastapi import Request as FastAPIRequest
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from .domain import Store
 from .memory_backend import MemoryBackend
@@ -20,13 +22,30 @@ from .pg_backend import COOKIE_NAME, PostgresBackend
 store = Store()
 
 
+def _required_text(value: str, field: str = "campo") -> str:
+    value = value.strip()
+    if not value:
+        raise ValueError(f"{field} no puede estar vacío")
+    return value
+
+
 class Request(BaseModel):
     career: str = Field(min_length=1, max_length=120)
+
+    @field_validator("career")
+    @classmethod
+    def career_no_vacio(cls, value: str) -> str:
+        return _required_text(value, "career")
 
 
 class Decision(BaseModel):
     approved: bool
     reason: str = Field(default="", max_length=500)
+
+    @field_validator("reason")
+    @classmethod
+    def reason_limpio(cls, value: str) -> str:
+        return value.strip()
 
 
 class Upload(BaseModel):
@@ -41,21 +60,70 @@ class Slot(BaseModel):
     starts_at: datetime
     duration_minutes: int = Field(default=60, ge=15, le=240)
 
+    @field_validator("id")
+    @classmethod
+    def id_no_vacio(cls, value: str) -> str:
+        return _required_text(value, "id")
+
+    @field_validator("site")
+    @classmethod
+    def site_no_vacio(cls, value: str) -> str:
+        return _required_text(value, "site")
+
+    @field_validator("starts_at")
+    @classmethod
+    def starts_at_con_zona(cls, value: datetime) -> datetime:
+        if value.tzinfo is None:
+            raise ValueError("starts_at debe incluir zona horaria")
+        return value
+
 
 class Booking(BaseModel):
     slot_id: str
     reason: str = Field(default="", max_length=500)
 
+    @field_validator("slot_id")
+    @classmethod
+    def slot_id_no_vacio(cls, value: str) -> str:
+        return _required_text(value, "slot_id")
+
+    @field_validator("reason")
+    @classmethod
+    def reason_limpio(cls, value: str) -> str:
+        return value.strip()
+
 
 class Delivery(BaseModel):
     identity_checked: bool
     recipient: Literal["estudiante", "familiar"] = "estudiante"
+    reason: str = Field(default="", max_length=500)
+
+    @field_validator("reason")
+    @classmethod
+    def reason_limpio(cls, value: str) -> str:
+        return value.strip()
 
 
 class Closure(BaseModel):
     day: date
     site: str = Field(min_length=1, max_length=120)
     reason: str = Field(min_length=1, max_length=200)
+    fuente: str = Field(default="manual", min_length=1, max_length=200)
+
+    @field_validator("site")
+    @classmethod
+    def site_no_vacio(cls, value: str) -> str:
+        return _required_text(value, "site")
+
+    @field_validator("reason")
+    @classmethod
+    def reason_no_vacio(cls, value: str) -> str:
+        return _required_text(value, "reason")
+
+    @field_validator("fuente")
+    @classmethod
+    def fuente_no_vacia(cls, value: str) -> str:
+        return _required_text(value, "fuente")
 
 
 class DeliveryCertificate(BaseModel):
@@ -63,25 +131,159 @@ class DeliveryCertificate(BaseModel):
     file_name: str = Field(min_length=1, max_length=180)
     media_type: Literal["application/pdf"] = "application/pdf"
 
+    @field_validator("file_name")
+    @classmethod
+    def file_name_pdf(cls, value: str) -> str:
+        value = _required_text(value, "file_name")
+        if not value.lower().endswith(".pdf"):
+            raise ValueError("file_name debe terminar en .pdf")
+        return value
+
+    @field_validator("content")
+    @classmethod
+    def content_pdf(cls, value: str) -> str:
+        if not value.startswith("%PDF-"):
+            raise ValueError("La constancia debe ser un PDF válido (%PDF-)")
+        return value
+
 
 class LoginRequest(BaseModel):
     usuario: str = Field(min_length=1, max_length=254)
     password: str = Field(min_length=1, max_length=256)
 
+    @field_validator("usuario")
+    @classmethod
+    def usuario_no_vacio(cls, value: str) -> str:
+        return _required_text(value, "usuario")
+
+
+class SiteConfig(BaseModel):
+    nombre: str = Field(min_length=1, max_length=120)
+    provincia: str = Field(default="", max_length=80)
+    canton: str = Field(default="", max_length=80)
+    zona_horaria: str = Field(default="America/Guayaquil", max_length=64)
+    hora_apertura: time = time(7, 0)
+    hora_cierre: time = time(16, 0)
+
+    @field_validator("nombre")
+    @classmethod
+    def nombre_no_vacio(cls, value: str) -> str:
+        return _required_text(value, "nombre")
+
+    @field_validator("provincia", "canton")
+    @classmethod
+    def ubicacion_limpia(cls, value: str) -> str:
+        return value.strip()
+
+    @field_validator("zona_horaria")
+    @classmethod
+    def zona_valida(cls, value: str) -> str:
+        value = _required_text(value, "zona_horaria")
+        try:
+            ZoneInfo(value)
+        except Exception as exc:
+            raise ValueError("zona_horaria inválida") from exc
+        return value
+
+    @model_validator(mode="after")
+    def horario_valido(self) -> "SiteConfig":
+        if self.hora_apertura < time(7, 0) or self.hora_cierre > time(16, 0):
+            raise ValueError("El horario de atención debe estar entre 07:00 y 16:00")
+        if self.hora_apertura >= self.hora_cierre:
+            raise ValueError("hora_apertura debe ser menor que hora_cierre")
+        return self
+
+
+class CareerDirector(BaseModel):
+    director_id: UUID
+
+
+class FeriadoInput(BaseModel):
+    fecha: date
+    tipo: Literal["nacional", "traslado", "local", "cierre_institucional"]
+    ambito: Literal["nacional", "provincia", "canton", "sede"]
+    provincia: str | None = Field(default=None, max_length=80)
+    canton: str | None = Field(default=None, max_length=80)
+    sede_id: UUID | None = None
+    motivo: str = Field(min_length=1, max_length=200)
+    fuente: str | None = Field(default=None, max_length=200)
+
+    @field_validator("motivo")
+    @classmethod
+    def motivo_no_vacio(cls, value: str) -> str:
+        return _required_text(value, "motivo")
+
+    @field_validator("provincia", "canton", "fuente")
+    @classmethod
+    def opcional_limpio(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        return value or None
+
+
+class CalendarVersionCreate(BaseModel):
+    anio: int = Field(ge=2020, le=2100)
+    fuente: str = Field(min_length=1, max_length=200)
+    feriados: list[FeriadoInput] = Field(default_factory=list)
+
+    @field_validator("fuente")
+    @classmethod
+    def fuente_no_vacia(cls, value: str) -> str:
+        return _required_text(value, "fuente")
+
 
 def _cookie_secure() -> bool:
-    return os.getenv("ESPE_COOKIE_SECURE", "0") == "1"
+    # Seguro por defecto; para HTTP local explícito: ESPE_COOKIE_SECURE=0.
+    return os.getenv("ESPE_COOKIE_SECURE", "1") != "0"
 
 
-def create_app(database_url: str | None = None):
-    effective_url = database_url if database_url is not None else os.getenv("RETIRO_DB_URL")
-    backend = PostgresBackend(effective_url) if effective_url else MemoryBackend(store)
+def create_app(
+    database_url: str | None = None,
+    *,
+    demo: bool | None = None,
+    allow_demo_auth: bool | None = None,
+):
+    effective_url: str | None
+    if demo is True:
+        if database_url is not None:
+            raise ValueError("demo=True no acepta database_url")
+        effective_url = None
+    elif demo is False:
+        effective_url = (
+            database_url if database_url is not None else os.getenv("RETIRO_DB_URL")
+        )
+        if not effective_url:
+            raise RuntimeError(
+                "Modo PostgreSQL requiere database_url o RETIRO_DB_URL"
+            )
+    else:
+        effective_url = (
+            database_url if database_url is not None else os.getenv("RETIRO_DB_URL")
+        )
+        if effective_url:
+            demo = False
+        elif os.getenv("ESPE_DEMO_MODE", "0") == "1":
+            demo = True
+            effective_url = None
+        else:
+            raise RuntimeError(
+                "Configure RETIRO_DB_URL (PostgreSQL) o ESPE_DEMO_MODE=1 "
+                "(demo en memoria sin autenticación real)"
+            )
+
+    backend = (
+        PostgresBackend(effective_url, allow_demo_auth=allow_demo_auth)
+        if demo is False
+        else MemoryBackend(store)
+    )
     application = FastAPI(
         title="Títulos ESPE — prototipo",
-        version="0.3.0",
+        version="0.4.0",
         description=(
-            "API de emisión y retiro de títulos. Modo memoria para demo/pruebas; "
-            "con DATABASE_URL usa PostgreSQL, sesiones, RBAC, auditoría y agenda."
+            "API de emisión y retiro de títulos. Con database_url/RETIRO_DB_URL usa "
+            "PostgreSQL, sesiones, RBAC, auditoría y agenda; create_app(demo=True) "
+            "o ESPE_DEMO_MODE=1 habilita el modo memoria sin autenticación real."
         ),
     )
     application.state.backend = backend
@@ -112,7 +314,13 @@ def create_app(database_url: str | None = None):
     @application.post("/auth/logout")
     def logout(request: FastAPIRequest, response: Response):
         result = backend.logout(request)
-        response.delete_cookie(COOKIE_NAME, path="/")
+        response.delete_cookie(
+            COOKIE_NAME,
+            path="/",
+            secure=_cookie_secure(),
+            httponly=True,
+            samesite="lax",
+        )
         return result
 
     @application.get("/auth/me")
@@ -136,6 +344,10 @@ def create_app(database_url: str | None = None):
     ):
         return backend.review(user, case_id, stage, data)
 
+    @application.post("/cases/{case_id}/resubmit")
+    def resubmit(case_id: str, user: Current):
+        return backend.resubmit_case(user, case_id)
+
     @application.post("/cases/{case_id}/documents", status_code=201)
     def upload(case_id: str, data: Upload, user: Current):
         return backend.upload_document(user, case_id, data)
@@ -143,6 +355,22 @@ def create_app(database_url: str | None = None):
     @application.post("/cases/{case_id}/confirm")
     def confirm(case_id: str, user: Current):
         return backend.confirm(user, case_id)
+
+    @application.post("/sites")
+    def upsert_site(data: SiteConfig, user: Current):
+        return backend.upsert_site(user, data)
+
+    @application.put("/careers/{career_name}/director")
+    def assign_director(career_name: str, data: CareerDirector, user: Current):
+        return backend.assign_director(user, career_name, data)
+
+    @application.post("/calendar/versions", status_code=201)
+    def create_calendar_version(data: CalendarVersionCreate, user: Current):
+        return backend.create_calendar_version(user, data)
+
+    @application.post("/calendar/versions/{version_id}/publish")
+    def publish_calendar_version(version_id: str, user: Current):
+        return backend.publish_calendar_version(user, version_id)
 
     @application.post("/slots", status_code=201)
     def add_slot(data: Slot, user: Current):
@@ -173,4 +401,5 @@ def create_app(database_url: str | None = None):
     return application
 
 
-app = create_app()
+# Aplicación demo explícita para tests en memoria y `uvicorn app.main:app`.
+app = create_app(demo=True)

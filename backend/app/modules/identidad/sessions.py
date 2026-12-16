@@ -1,8 +1,8 @@
-"""Sesiones locales con token opaco y hash SHA-256 en base de datos (C2).
+"""Sesiones locales con token opaco y hash SHA-256 en base de datos (C2/C6).
 
-El token en claro solo se entrega al cliente (cookie HttpOnly en C6); en
-`identidad.sesiones` se guarda únicamente su SHA-256. La expiración y revocación
-se evalúan siempre en servidor.
+El token en claro solo se entrega al cliente (cookie HttpOnly/Secure o Bearer);
+en `identidad.sesiones` se guarda únicamente su SHA-256. La expiración y
+revocación se evalúan siempre en servidor.
 """
 from __future__ import annotations
 

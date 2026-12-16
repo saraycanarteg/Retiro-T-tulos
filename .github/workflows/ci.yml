@@ -1,0 +1,76 @@
+name: CI
+
+on:
+  push:
+    branches: [main, "feat/**", "fix/**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    name: Unit tests (sin PostgreSQL) + OpenAPI
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: pip install -r backend/requirements-lock.txt
+      - name: Pytest sin base de datos
+        working-directory: backend
+        run: python -m pytest -q
+      - name: Verificar OpenAPI sincronizado
+        working-directory: backend
+        run: |
+          python - <<'PY'
+          import json
+          from app.main import app
+          with open("openapi.json", encoding="utf-8") as fh:
+              disk = json.load(fh)
+          live = app.openapi()
+          assert disk == live, "backend/openapi.json está desincronizado con app.openapi()"
+          print(f"OpenAPI v{live['info']['version']} OK — paths: {len(live['paths'])}")
+          PY
+
+  integration:
+    name: Integración con PostgreSQL 16
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: retiro
+          POSTGRES_PASSWORD: retiro
+          POSTGRES_DB: retiro_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U retiro -d retiro_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgresql+psycopg://retiro:retiro@127.0.0.1:5432/retiro_test
+      DATABASE_MIGRATION_URL: postgresql+psycopg://retiro:retiro@127.0.0.1:5432/retiro_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Instalar cliente PostgreSQL (pg_dump/pg_restore)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client
+      - name: Install dependencies
+        run: pip install -r backend/requirements-lock.txt
+      - name: Migraciones y verificación de esquema
+        working-directory: backend
+        run: |
+          alembic upgrade head
+          alembic check
+      - name: Pytest completo con PostgreSQL
+        working-directory: backend
+        run: python -m pytest -q

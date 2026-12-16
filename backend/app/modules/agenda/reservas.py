@@ -190,6 +190,7 @@ def reservar_cupo(
     """
     ahora_utc = _to_utc(ahora)
     motivo = (motivo or "").strip()
+    cupo_id = str(cupo_id).strip()
 
     expediente = session.execute(
         text(
@@ -250,6 +251,7 @@ def reservar_cupo(
             "estado": "TURNO_AGENDADO",
             "reagendada": False,
             "anterior_cupo_id": str(cita_actual["cupo_id"]),
+            "idempotente": True,
         }
 
     if cita_actual is not None and not motivo:
@@ -335,4 +337,5 @@ def reservar_cupo(
         "estado": "TURNO_AGENDADO",
         "reagendada": cita_actual is not None,
         "anterior_cupo_id": anterior_cupo_id,
+        "idempotente": False,
     }

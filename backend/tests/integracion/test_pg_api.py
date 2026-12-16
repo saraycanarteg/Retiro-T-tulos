@@ -1,14 +1,21 @@
-"""Pruebas de integración de la API sobre PostgreSQL (C6)."""
-from datetime import datetime, timezone
+"""Pruebas de integración de la API sobre PostgreSQL (C6 + endurecimiento)."""
+from datetime import date, datetime, timedelta, timezone
 from hashlib import sha256
+from urllib.parse import quote
+from zoneinfo import ZoneInfo
 
+import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from app.main import create_app
 from app.modules.auditoria.service import verify_audit_chain
 from app.modules.identidad.passwords import hash_password
 
 PASSWORD = "Clave-segura-2026"
+PDF = "%PDF-1.4\nconstancia ficticia"
+GUAYAQUIL = ZoneInfo("America/Guayaquil")
 
 
 def _seed_user(engine, username, rol, activo=True, password=PASSWORD):
@@ -45,9 +52,34 @@ def _users(engine):
         "est1": _seed_user(engine, "est1", "estudiante"),
         "est2": _seed_user(engine, "est2", "estudiante"),
         "director": _seed_user(engine, "dir1", "director"),
+        "director2": _seed_user(engine, "dir2", "director"),
         "uar": _seed_user(engine, "uar1", "uar"),
         "senescyt": _seed_user(engine, "sen1", "senescyt"),
     }
+
+
+def _next_weekday(day: date, skip: set[date] | None = None) -> date:
+    skip = skip or set()
+    while day.weekday() >= 5 or day in skip:
+        day += timedelta(days=1)
+    return day
+
+
+def _future_weekday(offset_days: int = 10) -> date:
+    return _next_weekday(datetime.now(GUAYAQUIL).date() + timedelta(days=offset_days))
+
+
+def _local_slot(day: date, hour: str = "10:00:00") -> str:
+    return f"{day.isoformat()}T{hour}-05:00"
+
+
+def _assign_career_director(client, uar_headers, career: str, director_id: str):
+    response = client.put(
+        f"/careers/{quote(career, safe='')}/director",
+        json={"director_id": director_id},
+        headers=uar_headers,
+    )
+    assert response.status_code == 200, response.text
 
 
 def test_flujo_completo_por_api_con_rbac_sesiones_y_auditoria(db_engine, pg_client):
@@ -56,22 +88,43 @@ def test_flujo_completo_por_api_con_rbac_sesiones_y_auditoria(db_engine, pg_clie
     est1_token, est1 = _login(client, "est1")
     _, est2 = _login(client, "est2")
     _, director = _login(client, "dir1")
+    _, director2 = _login(client, "dir2")
     _, uar = _login(client, "uar1")
     _, senescyt = _login(client, "sen1")
+    career = "Ingeniería de Software"
 
-    # 1. Estudiante crea solicitud; otro estudiante no puede verla (404 uniforme).
-    response = client.post(
-        "/cases", json={"career": "Ingeniería de Software"}, headers=est1
+    # 0. UAR asigna director a la carrera antes de crear el expediente.
+    _assign_career_director(client, uar, career, users["director"])
+    assert (
+        client.put(
+            f"/careers/{quote(career, safe='')}/director",
+            json={"director_id": users["est2"]},
+            headers=uar,
+        ).status_code
+        == 422
     )
+
+    # 1. Estudiante crea solicitud; otro estudiante y otro director no pueden verla.
+    response = client.post("/cases", json={"career": career}, headers=est1)
     assert response.status_code == 201, response.text
     case = response.json()
     cid = case["id"]
     assert case["state"] == "SOLICITADO"
-    assert case["career"] == "Ingeniería de Software"
+    assert case["career"] == career
     assert client.get(f"/cases/{cid}", headers=est2).status_code == 404
+    assert client.get(f"/cases/{cid}", headers=director2).status_code == 404
     assert client.get(f"/cases/{cid}", headers=est1).status_code == 200
     assert client.get("/cases/no-es-uuid", headers=est1).status_code == 404
+    assert client.post("/cases", json={"career": "   "}, headers=est1).status_code == 422
     assert client.post("/cases", json={"career": "X"}, headers=director).status_code == 403
+    assert (
+        client.post(
+            f"/cases/{cid}/review/curricular",
+            json={"approved": True},
+            headers=director2,
+        ).status_code
+        == 404
+    )
 
     # 2. Director revisa currículo; no puede subir archivos ni revisar UAR.
     assert (
@@ -112,7 +165,7 @@ def test_flujo_completo_por_api_con_rbac_sesiones_y_auditoria(db_engine, pg_clie
     assert response.json()["state"] == "EN_LEGALIZACION"
     assert client.post(f"/cases/{cid}/confirm", headers=uar).status_code == 409
 
-    # 4. SENESCYT no puede leer el expediente ni subir otro tipo; UAR no deposita resoluciones.
+    # 4. SENESCYT no lee expedientes ni sube otro tipo; UAR no deposita resoluciones.
     assert client.get(f"/cases/{cid}", headers=senescyt).status_code == 403
     assert (
         client.post(
@@ -159,7 +212,6 @@ def test_flujo_completo_por_api_con_rbac_sesiones_y_auditoria(db_engine, pg_clie
     )
     assert response.status_code == 201, response.text
     assert response.json()["state"] == "PENDIENTE_CONFIRMACION_DEMO"
-    # Reenvío idéntico de resolución: duplicado.
     assert (
         client.post(
             f"/cases/{cid}/documents",
@@ -172,32 +224,53 @@ def test_flujo_completo_por_api_con_rbac_sesiones_y_auditoria(db_engine, pg_clie
         ).status_code
         == 409
     )
-    assert (
-        client.post(f"/cases/{cid}/confirm", headers=uar).status_code == 200
-    )
+    assert client.post(f"/cases/{cid}/confirm", headers=uar).status_code == 200
     assert client.get(f"/cases/{cid}", headers=uar).json()["state"] == "LISTO_PARA_RETIRO"
 
-    # 5. Agenda: horario/feriado/fin de semana, cierre, listado y reserva/reagendamiento.
+    # 5. Calendario versionado por API + agenda (fechas futuras dinámicas).
+    holiday = _future_weekday(10)
+    s1_day = _next_weekday(holiday + timedelta(days=1), {holiday})
+    s2_day = _next_weekday(s1_day + timedelta(days=1), {holiday})
+    closed_day = _next_weekday(s2_day + timedelta(days=1), {holiday})
+    anio = s1_day.year
+    version = client.post(
+        "/calendar/versions",
+        json={
+            "anio": anio,
+            "fuente": "Prueba integración",
+            "feriados": [
+                {
+                    "fecha": holiday.isoformat(),
+                    "tipo": "nacional",
+                    "ambito": "nacional",
+                    "motivo": "Feriado de prueba",
+                }
+            ],
+        },
+        headers=uar,
+    )
+    assert version.status_code == 201, version.text
+    assert version.json()["estado"] == "borrador"
+    published = client.post(
+        f"/calendar/versions/{version.json()['id']}/publish", headers=uar
+    )
+    assert published.status_code == 200, published.text
+    assert published.json()["estado"] == "vigente"
+
     slot = {
         "id": "s1",
         "site": "Matriz",
-        "starts_at": "2027-01-04T10:00:00-05:00",
+        "starts_at": _local_slot(s1_day),
         "duration_minutes": 60,
     }
     assert client.post("/slots", json=slot, headers=uar).status_code == 201
-    assert (
-        client.post(
-            "/slots",
-            json={**slot, "id": "s1"},
-            headers=uar,
-        ).status_code
-        == 409
-    )
+    assert client.post("/slots", json=slot, headers=uar).status_code == 409
+    assert client.post("/slots", json={**slot, "id": "   "}, headers=uar).status_code == 422
     for bad_id, starts_at in (
-        ("feriado", "2027-01-01T10:00:00-05:00"),
-        ("sabado", "2027-01-02T10:00:00-05:00"),
-        ("temprano", "2027-01-04T06:30:00-05:00"),
-        ("tarde", "2027-01-04T15:30:00-05:00"),
+        ("feriado", _local_slot(holiday)),
+        ("sabado", _local_slot(holiday + timedelta(days=(5 - holiday.weekday()) % 7 or 7))),
+        ("temprano", _local_slot(s1_day, "06:30:00")),
+        ("tarde", _local_slot(s1_day, "15:30:00")),
     ):
         assert (
             client.post(
@@ -210,7 +283,7 @@ def test_flujo_completo_por_api_con_rbac_sesiones_y_auditoria(db_engine, pg_clie
     assert (
         client.post(
             "/slots",
-            json={**slot, "id": "s2", "starts_at": "2027-01-05T10:00:00-05:00"},
+            json={**slot, "id": "s2", "starts_at": _local_slot(s2_day)},
             headers=uar,
         ).status_code
         == 201
@@ -218,7 +291,7 @@ def test_flujo_completo_por_api_con_rbac_sesiones_y_auditoria(db_engine, pg_clie
     assert (
         client.post(
             "/slots",
-            json={**slot, "id": "s3", "starts_at": "2027-01-07T10:00:00-05:00"},
+            json={**slot, "id": "s3", "starts_at": _local_slot(closed_day)},
             headers=uar,
         ).status_code
         == 201
@@ -226,24 +299,41 @@ def test_flujo_completo_por_api_con_rbac_sesiones_y_auditoria(db_engine, pg_clie
     assert (
         client.post(
             "/calendar/closures",
-            json={"day": "2027-01-07", "site": "Matriz", "reason": "Cierre local"},
+            json={
+                "day": closed_day.isoformat(),
+                "site": "Matriz",
+                "reason": "Cierre local",
+            },
             headers=uar,
         ).status_code
         == 201
     )
     assert (
         client.post(
+            "/calendar/closures",
+            json={
+                "day": closed_day.isoformat(),
+                "site": "Matriz",
+                "reason": "   ",
+            },
+            headers=uar,
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
             "/slots",
-            json={**slot, "id": "cerrado", "starts_at": "2027-01-07T11:00:00-05:00"},
+            json={**slot, "id": "cerrado", "starts_at": _local_slot(closed_day, "11:00:00")},
             headers=uar,
         ).status_code
         == 422
     )
     disponibles = client.get("/slots", headers=est1)
     assert disponibles.status_code == 200
-    ids = {item["id"] for item in disponibles.json()}
-    assert {"s1", "s2"} <= ids
-    assert "s3" not in ids and "cerrado" not in ids
+    items = {item["id"]: item for item in disponibles.json()}
+    assert {"s1", "s2"} <= set(items)
+    assert "s3" not in items and "cerrado" not in items
+    assert set(items["s1"]) == {"id", "site", "starts_at", "duration_minutes"}
 
     response = client.post(
         f"/cases/{cid}/appointment", json={"slot_id": "s1"}, headers=est1
@@ -251,6 +341,22 @@ def test_flujo_completo_por_api_con_rbac_sesiones_y_auditoria(db_engine, pg_clie
     assert response.status_code == 200, response.text
     assert response.json()["state"] == "TURNO_AGENDADO"
     assert response.json()["appointment"] == "s1"
+    # Mismo cupo: idempotente y sin evento duplicado.
+    before_cita_events = sum(
+        1
+        for h in client.get(f"/cases/{cid}", headers=uar).json()["history"]
+        if h["action"] == "cita"
+    )
+    again = client.post(
+        f"/cases/{cid}/appointment", json={"slot_id": "s1"}, headers=est1
+    )
+    assert again.status_code == 200 and again.json()["appointment"] == "s1"
+    after_cita_events = sum(
+        1
+        for h in client.get(f"/cases/{cid}", headers=uar).json()["history"]
+        if h["action"] == "cita"
+    )
+    assert after_cita_events == before_cita_events == 1
     # Reagendar sin motivo -> 422; con motivo -> cambia a s2 y conserva historial.
     assert (
         client.post(
@@ -277,11 +383,15 @@ def test_flujo_completo_por_api_con_rbac_sesiones_y_auditoria(db_engine, pg_clie
             {"e": cid},
         ).scalar_one() == 1
 
-    # 6. Entrega por familiar y constancia UAR; segunda entrega bloqueada.
+    # 6. Entrega rechazada queda auditada; entrega familiar + constancia PDF válida.
     assert (
         client.post(
             f"/cases/{cid}/deliver",
-            json={"identity_checked": False, "recipient": "familiar"},
+            json={
+                "identity_checked": False,
+                "recipient": "familiar",
+                "reason": "No presentó autorización",
+            },
             headers=uar,
         ).status_code
         == 409
@@ -294,7 +404,18 @@ def test_flujo_completo_por_api_con_rbac_sesiones_y_auditoria(db_engine, pg_clie
     assert response.status_code == 200, response.text
     assert response.json()["state"] == "PENDIENTE_CONSTANCIA_ENTREGA"
     assert response.json()["recipient"] == "familiar"
-    cert = {"content": "constancia ficticia", "file_name": "constancia.pdf"}
+    assert response.json()["appointment"] is None
+    cert = {"content": PDF, "file_name": "constancia.pdf"}
+    for bad_cert in (
+        {"content": "no es pdf", "file_name": "constancia.pdf"},
+        {"content": "%PDF-1.4\nx", "file_name": "constancia.exe"},
+    ):
+        assert (
+            client.post(
+                f"/cases/{cid}/delivery-certificate", json=bad_cert, headers=uar
+            ).status_code
+            == 422
+        )
     assert (
         client.post(
             f"/cases/{cid}/delivery-certificate", json=cert, headers=est1
@@ -310,29 +431,236 @@ def test_flujo_completo_por_api_con_rbac_sesiones_y_auditoria(db_engine, pg_clie
     assert final["state"] == "ENTREGADO"
     assert final["recipient"] == "familiar"
     assert final["delivery_certificate"]["file_name"] == "constancia.pdf"
+    assert final["delivery_certificate"]["sha256"] == sha256(PDF.encode()).hexdigest()
     assert {d["kind"] for d in final["documents"]} >= {
         "resolucion",
         "constancia_entrega",
     }
     actions = [h["action"] for h in final["history"]]
     assert "solicitud" in actions and "cita" in actions and "entrega" in actions
+    assert "entrega_rechazada" in actions
     assert client.post(
         f"/cases/{cid}/deliver",
         json={"identity_checked": True, "recipient": "familiar"},
         headers=uar,
     ).status_code == 409
 
-    # 7. La cadena de auditoría completa sigue siendo válida.
+    # 7. Cadena de auditoría completa válida y /auth/me con Bearer.
     with Session(db_engine) as session:
         result = verify_audit_chain(session)
     assert result.valid is True
-    assert result.total >= 10
-    assert result.broken_seq is None
-
-    # 8. El token de est1 sigue siendo válido como Bearer y /auth/me responde.
+    assert result.total >= 12
     me = client.get("/auth/me", headers={"Authorization": f"Bearer {est1_token}"})
     assert me.status_code == 200
     assert me.json() == {"id": users["est1"], "rol": "estudiante"}
+
+
+def test_detenido_se_reingresa_y_conserva_historial(db_engine, pg_client):
+    client = pg_client
+    users = _users(db_engine)
+    _, est = _login(client, "est1")
+    _, director = _login(client, "dir1")
+    _, uar = _login(client, "uar1")
+    career = "Carrera Reingreso"
+    _assign_career_director(client, uar, career, users["director"])
+    cid = client.post("/cases", json={"career": career}, headers=est).json()["id"]
+
+    assert client.post(f"/cases/{cid}/resubmit", headers=est).status_code == 409
+    response = client.post(
+        f"/cases/{cid}/review/curricular",
+        json={"approved": False, "reason": "Falta acta"},
+        headers=director,
+    )
+    assert response.status_code == 200 and response.json()["state"] == "DETENIDO"
+    assert client.post(f"/cases/{cid}/resubmit", headers=uar).status_code == 403
+    response = client.post(f"/cases/{cid}/resubmit", headers=est)
+    assert response.status_code == 200, response.text
+    assert response.json()["state"] == "SOLICITADO"
+    assert response.json()["reason"] == ""
+    assert (
+        client.post(
+            f"/cases/{cid}/review/curricular",
+            json={"approved": True},
+            headers=director,
+        ).json()["state"]
+        == "CURRICULO_APROBADO"
+    )
+    response = client.post(
+        f"/cases/{cid}/review/uar",
+        json={"approved": False, "reason": "Falta certificado"},
+        headers=uar,
+    )
+    assert response.status_code == 200 and response.json()["state"] == "DETENIDO"
+    response = client.post(f"/cases/{cid}/resubmit", headers=est)
+    assert response.status_code == 200
+    assert response.json()["state"] == "CURRICULO_APROBADO"
+    assert (
+        client.post(
+            f"/cases/{cid}/review/uar", json={"approved": True}, headers=uar
+        ).json()["state"]
+        == "EN_LEGALIZACION"
+    )
+    history = client.get(f"/cases/{cid}", headers=uar).json()["history"]
+    reingresos = [h for h in history if h["action"] == "reingreso"]
+    assert [h["etapa"] for h in reingresos] == ["curricular", "uar"]
+    with db_engine.connect() as conn:
+        assert conn.execute(
+            text(
+                "SELECT count(*) FROM expedientes.revisiones "
+                "WHERE expediente_id = CAST(:e AS uuid)"
+            ),
+            {"e": cid},
+        ).scalar_one() == 4
+
+
+def test_sedes_calendario_versionado_y_auditoria(db_engine, pg_client):
+    client = pg_client
+    _users(db_engine)
+    _, uar = _login(client, "uar1")
+    holiday = _future_weekday(12)
+    next_day = _next_weekday(holiday + timedelta(days=1), {holiday})
+    second_day = _next_weekday(next_day + timedelta(days=1), {holiday})
+    anio = holiday.year
+
+    site = client.post(
+        "/sites",
+        json={
+            "nombre": "Sede Local",
+            "provincia": "Pichincha",
+            "canton": "Rumiñahui",
+            "hora_apertura": "08:00:00",
+            "hora_cierre": "12:00:00",
+        },
+        headers=uar,
+    )
+    assert site.status_code == 200, site.text
+    assert site.json()["provincia"] == "Pichincha"
+    version = client.post(
+        "/calendar/versions",
+        json={
+            "anio": anio,
+            "fuente": "Municipio de prueba",
+            "feriados": [
+                {
+                    "fecha": holiday.isoformat(),
+                    "tipo": "local",
+                    "ambito": "provincia",
+                    "provincia": "Pichincha",
+                    "motivo": "Feriado provincial",
+                    "fuente": "Municipio de prueba",
+                }
+            ],
+        },
+        headers=uar,
+    )
+    assert version.status_code == 201, version.text
+    vid = version.json()["id"]
+    assert (
+        client.post(f"/calendar/versions/{vid}/publish", headers=uar).status_code == 200
+    )
+    # Segunda publicación es idempotente.
+    assert (
+        client.post(f"/calendar/versions/{vid}/publish", headers=uar)
+        .json()["estado"]
+        == "vigente"
+    )
+
+    base = {
+        "id": "local-1",
+        "site": "Sede Local",
+        "starts_at": _local_slot(next_day, "08:00:00"),
+        "duration_minutes": 60,
+    }
+    # Feriado local coincide por provincia y bloquea el cupo.
+    assert (
+        client.post(
+            "/slots",
+            json={**base, "id": "local-feriado", "starts_at": _local_slot(holiday, "08:00:00")},
+            headers=uar,
+        ).status_code
+        == 422
+    )
+    # Horario particular de la sede: 07:30 queda fuera.
+    assert (
+        client.post(
+            "/slots",
+            json={**base, "id": "local-temprano", "starts_at": _local_slot(next_day, "07:30:00")},
+            headers=uar,
+        ).status_code
+        == 422
+    )
+    assert client.post("/slots", json=base, headers=uar).status_code == 201
+    # Cambiar el cierre a 08:30 dejaría el cupo 08:00-09:00 fuera de jornada.
+    too_short = client.post(
+        "/sites",
+        json={
+            "nombre": "Sede Local",
+            "provincia": "Pichincha",
+            "canton": "Rumiñahui",
+            "hora_apertura": "08:00:00",
+            "hora_cierre": "08:30:00",
+        },
+        headers=uar,
+    )
+    assert too_short.status_code == 409, too_short.text
+    # Con cierre 09:30 el cupo sigue siendo válido.
+    assert (
+        client.post(
+            "/sites",
+            json={
+                "nombre": "Sede Local",
+                "provincia": "Pichincha",
+                "canton": "Rumiñahui",
+                "hora_apertura": "08:00:00",
+                "hora_cierre": "09:30:00",
+            },
+            headers=uar,
+        ).status_code
+        == 200
+    )
+    closure = client.post(
+        "/calendar/closures",
+        json={
+            "day": second_day.isoformat(),
+            "site": "Sede Local",
+            "reason": "Cierre de sede",
+            "fuente": "Resolución interna",
+        },
+        headers=uar,
+    )
+    assert closure.status_code == 201
+    assert closure.json()["fuente"] == "Resolución interna"
+    assert (
+        client.post(
+            "/slots",
+            json={**base, "id": "local-cerrado", "starts_at": _local_slot(second_day, "08:00:00")},
+            headers=uar,
+        ).status_code
+        == 422
+    )
+    # Sitio inexistente en versión: 404; calendario inválido: 422/409.
+    assert (
+        client.post(
+            "/calendar/versions/00000000-0000-0000-0000-000000000000/publish",
+            headers=uar,
+        ).status_code
+        == 404
+    )
+    with Session(db_engine) as session:
+        result = verify_audit_chain(session)
+        assert result.valid is True
+        tipos = {
+            row[0]
+            for row in session.execute(
+                text("SELECT DISTINCT tipo FROM auditoria.eventos")
+            ).all()
+        }
+    assert {
+        "sede_configurada",
+        "calendario_version_creada",
+        "calendario_version_publicada",
+        "cierre_calendario",
+    } <= tipos
 
 
 def test_login_logout_cookie_y_token_revocado(db_engine, pg_client):
@@ -368,15 +696,15 @@ def test_login_logout_cookie_y_token_revocado(db_engine, pg_client):
     token = response.json()["token"]
     assert response.json()["rol"] == "estudiante"
     assert response.cookies.get("sesion") == token
-    # La cookie HttpOnly autentica sin cabeceras.
+    set_cookie = response.headers.get("set-cookie", "")
+    assert "HttpOnly" in set_cookie and "Secure" in set_cookie
+    # La cookie HttpOnly autentica sin cabeceras (el cliente de prueba usa HTTPS).
     me = client.get("/auth/me")
     assert me.status_code == 200 and me.json()["rol"] == "estudiante"
-    # Bearer también funciona.
     assert (
         client.get("/auth/me", headers={"Authorization": f"Bearer {token}"}).status_code
         == 200
     )
-    # Logout revoca la sesión y limpia cookie; el token ya no sirve.
     assert client.post("/auth/logout").status_code == 200
     assert client.get("/auth/me").status_code == 401
     assert (
@@ -385,29 +713,103 @@ def test_login_logout_cookie_y_token_revocado(db_engine, pg_client):
     )
 
 
-def test_sin_credenciales_devuelve_401_y_demo_headers_siguen_en_pg(db_engine, pg_client):
-    client = pg_client
+def test_auth_demo_deshabilitado_por_defecto_y_modo_explicito(db_engine, app_dsn):
     uid = _seed_user(db_engine, "demo_user", "uar")
-    assert client.get("/slots").status_code == 401
-    assert client.get("/auth/login").status_code == 405
-    # Cabeceras demo con usuario/rol reales siguen funcionando en PostgreSQL.
-    response = client.get(
-        "/slots",
-        headers={"X-Demo-User": uid, "X-Demo-Role": "uar"},
+    app = create_app(app_dsn)
+    with TestClient(app, base_url="https://testserver") as client:
+        assert client.get("/slots").status_code == 401
+        assert client.get("/auth/login").status_code == 405
+        # Cabeceras demo NO autentican por defecto en PostgreSQL.
+        assert (
+            client.get(
+                "/slots", headers={"X-Demo-User": uid, "X-Demo-Role": "uar"}
+            ).status_code
+            == 401
+        )
+    app.state.backend.close()
+
+    # Solo con opt-in explícito se aceptan cabeceras demo en PostgreSQL.
+    demo_app = create_app(app_dsn, allow_demo_auth=True)
+    with TestClient(demo_app, base_url="https://testserver") as client:
+        ok = client.get(
+            "/slots", headers={"X-Demo-User": uid, "X-Demo-Role": "uar"}
+        )
+        assert ok.status_code == 200
+        assert (
+            client.get(
+                "/slots", headers={"X-Demo-User": uid, "X-Demo-Role": "director"}
+            ).status_code
+            == 403
+        )
+        assert (
+            client.get(
+                "/slots",
+                headers={"X-Demo-User": "no-existe", "X-Demo-Role": "uar"},
+            ).status_code
+            == 401
+        )
+    demo_app.state.backend.close()
+
+    # create_app() sin URL ni modo demo falla cerrado; demo=True es explícito.
+    with pytest.raises(RuntimeError):
+        create_app()
+    assert create_app(demo=True).state.backend.kind == "memory"
+
+
+def test_multiple_roles_deterministic_and_cross_column_login(db_engine, pg_client):
+    client = pg_client
+    uid = _seed_user(db_engine, "multi_user", "estudiante")
+    with db_engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO identidad.roles_asignados (usuario_id, rol) "
+                "VALUES (CAST(:u AS uuid), 'uar')"
+            ),
+            {"u": uid},
+        )
+    response = client.post(
+        "/auth/login", json={"usuario": "multi_user", "password": PASSWORD}
     )
     assert response.status_code == 200
-    # Rol no asignado -> 403; usuario inexistente -> 401.
+    # Precedencia documentada: estudiante antes que uar.
+    assert response.json()["rol"] == "estudiante"
+
+    # usuario de A no es ambiguo con el correo de B.
+    _seed_user(db_engine, "correo@example.com", "estudiante")
+    with db_engine.begin() as conn:
+        conn.execute(
+            text("UPDATE identidad.usuarios SET correo = 'alias@example.com' "
+                 "WHERE usuario = 'correo@example.com'")
+        )
+    with db_engine.begin() as conn:
+        other = conn.execute(
+            text(
+                "INSERT INTO identidad.usuarios "
+                "(usuario, nombre_visible, correo, password_hash, activo) "
+                "VALUES ('emailuser', 'emailuser', 'correo@example.com', :p, true) "
+                "RETURNING id"
+            ),
+            {"p": hash_password("Otra-clave-2026")},
+        ).scalar_one()
+        conn.execute(
+            text(
+                "INSERT INTO identidad.roles_asignados (usuario_id, rol) "
+                "VALUES (:u, 'estudiante')"
+            ),
+            {"u": other},
+        )
+    # El identificador exacto 'correo@example.com' inicia sesión como A, no como B.
     assert (
-        client.get(
-            "/slots",
-            headers={"X-Demo-User": uid, "X-Demo-Role": "director"},
-        ).status_code
-        == 403
-    )
-    assert (
-        client.get(
-            "/slots",
-            headers={"X-Demo-User": "no-existe", "X-Demo-Role": "uar"},
+        client.post(
+            "/auth/login",
+            json={"usuario": "correo@example.com", "password": "Otra-clave-2026"},
         ).status_code
         == 401
+    )
+    assert (
+        client.post(
+            "/auth/login",
+            json={"usuario": "correo@example.com", "password": PASSWORD},
+        ).json()["usuario"]
+        == "correo@example.com"
     )

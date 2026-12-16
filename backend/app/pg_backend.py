@@ -14,10 +14,18 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import HTTPException, Request
-from sqlalchemy import create_engine, text
+from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm import Session
 
+from .db.session import make_engine, make_session_factory
+from .modules.agenda.calendario import (
+    CalendarioError,
+    TransicionCalendarioInvalida,
+    VersionNoEncontrada,
+    crear_version_calendario,
+    publicar_version_calendario,
+)
 from .modules.agenda.reservas import (
     AgendaError,
     CupoNoDisponible,
@@ -28,7 +36,7 @@ from .modules.agenda.reservas import (
     listar_cupos_disponibles,
     reservar_cupo,
 )
-from .modules.auditoria.service import append_event, verify_audit_chain
+from .modules.auditoria.service import append_event
 from .modules.identidad.authz import (
     ROLES,
     Accion,
@@ -36,7 +44,7 @@ from .modules.identidad.authz import (
     PermisoDenegado,
     autorizar,
 )
-from .modules.identidad.passwords import verify_password
+from .modules.identidad.passwords import hash_password, verify_password
 from .modules.identidad.sessions import (
     DEFAULT_TTL,
     create_session,
@@ -45,6 +53,8 @@ from .modules.identidad.sessions import (
 )
 
 COOKIE_NAME = "sesion"
+# Hash ficticio para que un usuario inexistente/inactivo cueste igual que uno real.
+_DUMMY_PASSWORD_HASH = hash_password("dummy-password-para-timing-login")
 ROLE_ORDER_SQL = (
     "CASE rol WHEN 'estudiante' THEN 1 WHEN 'director' THEN 2 "
     "WHEN 'uar' THEN 3 WHEN 'senescyt' THEN 4 ELSE 9 END"
@@ -54,12 +64,15 @@ ROLE_ORDER_SQL = (
 class PostgresBackend:
     kind = "postgres"
 
-    def __init__(self, database_url: str):
-        self.engine = create_engine(database_url, future=True, pool_pre_ping=True)
-        self.Session = sessionmaker(
-            bind=self.engine, expire_on_commit=False, class_=Session
+    def __init__(self, database_url: str, *, allow_demo_auth: bool | None = None):
+        self.engine = make_engine(database_url)
+        self.Session = make_session_factory(self.engine)
+        # Seguro por defecto: solo se habilita con ESPE_ALLOW_DEMO_AUTH=1 (o flag).
+        self.demo_auth_enabled = (
+            os.getenv("ESPE_ALLOW_DEMO_AUTH", "0") == "1"
+            if allow_demo_auth is None
+            else bool(allow_demo_auth)
         )
-        self.demo_auth_enabled = os.getenv("ESPE_ALLOW_DEMO_AUTH", "1") != "0"
 
     def close(self) -> None:
         self.engine.dispose()
@@ -144,18 +157,33 @@ class PostgresBackend:
 
     def login(self, usuario: str, password: str) -> dict[str, Any]:
         with self.Session() as session:
+            # Preferencia determinista por nombre de usuario; luego por correo.
             row = session.execute(
                 text(
                     "SELECT id, usuario, password_hash, activo "
-                    "FROM identidad.usuarios WHERE usuario = :u OR correo = :u"
+                    "FROM identidad.usuarios WHERE usuario = :u"
                 ),
                 {"u": usuario},
             ).mappings().first()
-            if (
-                row is None
-                or not row["activo"]
-                or not row["password_hash"]
-                or not verify_password(row["password_hash"], password)
+            if row is None:
+                row = session.execute(
+                    text(
+                        "SELECT id, usuario, password_hash, activo "
+                        "FROM identidad.usuarios WHERE correo = :u"
+                    ),
+                    {"u": usuario},
+                ).mappings().first()
+            candidate_hash = (
+                row["password_hash"]
+                if row is not None and row["password_hash"]
+                else _DUMMY_PASSWORD_HASH
+            )
+            verified = verify_password(candidate_hash, password)
+            if not (
+                row is not None
+                and row["activo"]
+                and row["password_hash"]
+                and verified
             ):
                 raise HTTPException(401, "Credenciales inválidas")
             uid = str(row["id"])
@@ -197,6 +225,11 @@ class PostgresBackend:
 
     @staticmethod
     def _authorize_case(actor: Actor, accion: Accion, case_row: Any) -> None:
+        if actor.rol == "director":
+            assigned = case_row["career_director_id"]
+            if assigned is None or str(assigned) != actor.id:
+                # Anti-enumeración: un director solo accede a las carreras que dirige.
+                raise HTTPException(404, "Expediente inexistente")
         es_propietario = str(case_row["estudiante_id"]) == actor.id
         try:
             autorizar(actor, accion, es_propietario=es_propietario)
@@ -221,7 +254,7 @@ class PostgresBackend:
         row = session.execute(
             text(
                 "SELECT e.id, e.estudiante_id, e.carrera_id, e.estado, e.motivo, "
-                "       e.version, c.nombre AS career "
+                "       e.version, c.nombre AS career, c.director_id AS career_director_id "
                 "FROM expedientes.expedientes AS e "
                 "JOIN expedientes.carreras AS c ON c.id = e.carrera_id "
                 "WHERE e.id = CAST(:id AS uuid)" + suffix
@@ -382,6 +415,8 @@ class PostgresBackend:
             return self._case_view(session, row, actor.rol)
 
     def get_case(self, actor: Actor, case_id: str) -> dict[str, Any]:
+        if actor.rol == "senescyt":
+            raise HTTPException(403, "Rol no autorizado")
         with self.Session() as session:
             row = self._load_case(session, case_id)
             self._authorize_case(actor, Accion.VER_EXPEDIENTE, row)
@@ -395,6 +430,7 @@ class PostgresBackend:
         uid = self._actor_uuid(actor)
         with self.Session() as session:
             row = self._load_case(session, case_id, for_update=True)
+            self._authorize_case(actor, action, row)
             expected = (
                 "SOLICITADO" if stage == "curricular" else "CURRICULO_APROBADO"
             )
@@ -438,6 +474,48 @@ class PostgresBackend:
                 actor_rol=actor.rol,
                 expediente_id=cid,
                 datos={"approved": bool(data.approved), "reason": data.reason},
+            )
+            session.commit()
+            row = self._load_case(session, cid)
+            return self._case_view(session, row, actor.rol)
+
+    def resubmit_case(self, actor: Actor, case_id: str) -> dict[str, Any]:
+        if actor.rol != "estudiante":
+            raise HTTPException(403, "Rol no autorizado")
+        uid = self._actor_uuid(actor)
+        with self.Session() as session:
+            row = self._load_case(session, case_id, for_update=True)
+            self._authorize_case(actor, Accion.REINGRESAR, row)
+            if row["estado"] != "DETENIDO":
+                raise HTTPException(409, "El expediente no está detenido")
+            cid = str(row["id"])
+            revision = session.execute(
+                text(
+                    "SELECT etapa FROM expedientes.revisiones "
+                    "WHERE expediente_id = CAST(:e AS uuid) AND aprobado IS FALSE "
+                    "ORDER BY creado_en DESC, id DESC LIMIT 1"
+                ),
+                {"e": cid},
+            ).first()
+            if revision is None:
+                raise HTTPException(409, "El expediente no tiene un impedimento registrado")
+            etapa = str(revision[0])
+            new_state = "SOLICITADO" if etapa == "curricular" else "CURRICULO_APROBADO"
+            session.execute(
+                text(
+                    "UPDATE expedientes.expedientes "
+                    "SET estado = :s, motivo = '', actualizado_en = now(), "
+                    "    version = version + 1 WHERE id = CAST(:id AS uuid)"
+                ),
+                {"s": new_state, "id": cid},
+            )
+            append_event(
+                session,
+                tipo="reingreso",
+                actor_id=uid,
+                actor_rol=actor.rol,
+                expediente_id=cid,
+                datos={"etapa": etapa},
             )
             session.commit()
             row = self._load_case(session, cid)
@@ -565,6 +643,196 @@ class PostgresBackend:
             row = self._load_case(session, cid)
             return self._case_view(session, row, actor.rol)
 
+    def upsert_site(self, actor: Actor, data: Any) -> dict[str, Any]:
+        self._authorize(actor, Accion.GESTIONAR_SEDES)
+        uid = self._actor_uuid(actor)
+        with self.Session() as session:
+            try:
+                row = session.execute(
+                    text(
+                        "INSERT INTO agenda.sedes "
+                        "(nombre, provincia, canton, zona_horaria, hora_apertura, hora_cierre) "
+                        "VALUES (:n, :p, :c, :z, CAST(:ha AS time), CAST(:hc AS time)) "
+                        "ON CONFLICT (nombre) DO UPDATE SET "
+                        "provincia = EXCLUDED.provincia, canton = EXCLUDED.canton, "
+                        "zona_horaria = EXCLUDED.zona_horaria, "
+                        "hora_apertura = EXCLUDED.hora_apertura, "
+                        "hora_cierre = EXCLUDED.hora_cierre "
+                        "RETURNING id, nombre, provincia, canton, zona_horaria, "
+                        "hora_apertura, hora_cierre"
+                    ),
+                    {
+                        "n": data.nombre,
+                        "p": data.provincia,
+                        "c": data.canton,
+                        "z": data.zona_horaria,
+                        "ha": data.hora_apertura,
+                        "hc": data.hora_cierre,
+                    },
+                ).mappings().one()
+            except IntegrityError as exc:
+                session.rollback()
+                raise HTTPException(
+                    409,
+                    "El nuevo horario o zona horaria deja cupos existentes fuera de la jornada",
+                ) from exc
+            append_event(
+                session,
+                tipo="sede_configurada",
+                actor_id=uid,
+                actor_rol=actor.rol,
+                datos={
+                    "site": data.nombre,
+                    "provincia": data.provincia,
+                    "canton": data.canton,
+                    "zona_horaria": data.zona_horaria,
+                },
+            )
+            session.commit()
+            return {
+                "id": str(row["id"]),
+                "nombre": row["nombre"],
+                "provincia": row["provincia"],
+                "canton": row["canton"],
+                "zona_horaria": row["zona_horaria"],
+                "hora_apertura": row["hora_apertura"],
+                "hora_cierre": row["hora_cierre"],
+            }
+
+    def assign_director(self, actor: Actor, career_name: str, data: Any) -> dict[str, Any]:
+        self._authorize(actor, Accion.ASIGNAR_DIRECTOR)
+        uid = self._actor_uuid(actor)
+        career_name = (career_name or "").strip()
+        if not career_name:
+            raise HTTPException(422, "Nombre de carrera vacío")
+        director_id = str(data.director_id)
+        with self.Session() as session:
+            valid = session.execute(
+                text(
+                    "SELECT 1 FROM identidad.usuarios AS u "
+                    "JOIN identidad.roles_asignados AS r ON r.usuario_id = u.id "
+                    "WHERE u.id = CAST(:d AS uuid) AND u.activo IS TRUE "
+                    "  AND r.rol = 'director' LIMIT 1"
+                ),
+                {"d": director_id},
+            ).first()
+            if valid is None:
+                raise HTTPException(422, "El usuario no es un director activo")
+            career_id = session.execute(
+                text(
+                    "INSERT INTO expedientes.carreras (nombre, director_id) "
+                    "VALUES (:n, CAST(:d AS uuid)) "
+                    "ON CONFLICT (nombre) DO UPDATE SET director_id = EXCLUDED.director_id "
+                    "RETURNING id"
+                ),
+                {"n": career_name, "d": director_id},
+            ).scalar_one()
+            append_event(
+                session,
+                tipo="director_asignado",
+                actor_id=uid,
+                actor_rol=actor.rol,
+                datos={"carrera": career_name, "director_id": director_id},
+            )
+            session.commit()
+            return {
+                "career_id": str(career_id),
+                "career": career_name,
+                "director_id": director_id,
+            }
+
+    def create_calendar_version(self, actor: Actor, data: Any) -> dict[str, Any]:
+        self._authorize(actor, Accion.GESTIONAR_CALENDARIO)
+        uid = self._actor_uuid(actor)
+        feriados = [
+            {
+                "fecha": f.fecha,
+                "tipo": f.tipo,
+                "ambito": f.ambito,
+                "provincia": f.provincia,
+                "canton": f.canton,
+                "sede_id": str(f.sede_id) if f.sede_id is not None else None,
+                "motivo": f.motivo,
+                "fuente": f.fuente or data.fuente,
+            }
+            for f in data.feriados
+        ]
+        with self.Session() as session:
+            try:
+                version_id = crear_version_calendario(
+                    session,
+                    anio=data.anio,
+                    fuente=data.fuente,
+                    feriados=feriados,
+                    creado_por=uid,
+                )
+            except (CalendarioError, ValueError) as exc:
+                session.rollback()
+                raise HTTPException(422, str(exc)) from exc
+            except IntegrityError as exc:
+                session.rollback()
+                raise HTTPException(422, "Feriado con ámbito o referencia inválidos") from exc
+            version = session.execute(
+                text(
+                    "SELECT version FROM agenda.calendario_versiones "
+                    "WHERE id = CAST(:id AS uuid)"
+                ),
+                {"id": version_id},
+            ).scalar_one()
+            append_event(
+                session,
+                tipo="calendario_version_creada",
+                actor_id=uid,
+                actor_rol=actor.rol,
+                datos={
+                    "version_id": version_id,
+                    "anio": data.anio,
+                    "version": version,
+                    "fuente": data.fuente,
+                },
+            )
+            session.commit()
+            return {
+                "id": version_id,
+                "anio": data.anio,
+                "version": version,
+                "estado": "borrador",
+            }
+
+    def publish_calendar_version(self, actor: Actor, version_id: str) -> dict[str, Any]:
+        self._authorize(actor, Accion.GESTIONAR_CALENDARIO)
+        uid = self._actor_uuid(actor)
+        vid = self._parse_uuid(version_id, "Versión de calendario inexistente")
+        with self.Session() as session:
+            try:
+                result = publicar_version_calendario(
+                    session, version_id=vid, publicado_por=uid
+                )
+            except VersionNoEncontrada as exc:
+                raise HTTPException(404, str(exc)) from exc
+            except TransicionCalendarioInvalida as exc:
+                session.rollback()
+                raise HTTPException(409, str(exc)) from exc
+            except CalendarioError as exc:
+                session.rollback()
+                raise HTTPException(422, str(exc)) from exc
+            except IntegrityError as exc:
+                session.rollback()
+                raise HTTPException(409, "Otro calendario fue publicado simultáneamente") from exc
+            append_event(
+                session,
+                tipo="calendario_version_publicada",
+                actor_id=uid,
+                actor_rol=actor.rol,
+                datos={
+                    "version_id": result["id"],
+                    "anio": result["anio"],
+                    "version": result["version"],
+                },
+            )
+            session.commit()
+            return result
+
     def add_slot(self, actor: Actor, data: Any) -> dict[str, Any]:
         self._authorize(actor, Accion.GESTIONAR_CUPOS)
         uid = self._actor_uuid(actor)
@@ -573,7 +841,7 @@ class PostgresBackend:
         with self.Session() as session:
             sede_id = self._get_or_create_sede(session, data.site)
             try:
-                crear_cupo(
+                row = crear_cupo(
                     session,
                     cupo_id=data.id,
                     sede_id=sede_id,
@@ -590,23 +858,24 @@ class PostgresBackend:
                 if "duplicate key" in msg or "cupos_pkey" in msg:
                     raise HTTPException(409, "Cupo existente") from exc
                 raise HTTPException(422, "No se pudo crear el cupo") from exc
+            cupo_id = str(row["id"])
             append_event(
                 session,
                 tipo="cupo_creado",
                 actor_id=uid,
                 actor_rol=actor.rol,
                 datos={
-                    "cupo_id": data.id,
+                    "cupo_id": cupo_id,
                     "site": data.site,
                     "starts_at": data.starts_at.isoformat(),
                 },
             )
             session.commit()
             return {
-                "id": data.id,
+                "id": cupo_id,
                 "site": data.site,
-                "starts_at": data.starts_at,
-                "duration_minutes": data.duration_minutes,
+                "starts_at": row["inicia_en"],
+                "duration_minutes": row["duracion_minutos"],
             }
 
     def add_closure(self, actor: Actor, data: Any) -> dict[str, Any]:
@@ -616,13 +885,20 @@ class PostgresBackend:
             sede_id = self._get_or_create_sede(session, data.site)
             session.execute(
                 text(
-                    "INSERT INTO agenda.cierres (dia, sede_id, motivo, creado_por) "
-                    "VALUES (:d, CAST(:s AS uuid), :m, CAST(:a AS uuid)) "
+                    "INSERT INTO agenda.cierres "
+                    "(dia, sede_id, motivo, fuente, creado_por) "
+                    "VALUES (:d, CAST(:s AS uuid), :m, :f, CAST(:a AS uuid)) "
                     "ON CONFLICT (dia, sede_id) DO UPDATE SET "
-                    "motivo = EXCLUDED.motivo, creado_por = EXCLUDED.creado_por, "
-                    "creado_en = now()"
+                    "motivo = EXCLUDED.motivo, fuente = EXCLUDED.fuente, "
+                    "creado_por = EXCLUDED.creado_por, creado_en = now()"
                 ),
-                {"d": data.day, "s": sede_id, "m": data.reason, "a": uid},
+                {
+                    "d": data.day,
+                    "s": sede_id,
+                    "m": data.reason,
+                    "f": data.fuente,
+                    "a": uid,
+                },
             )
             append_event(
                 session,
@@ -633,10 +909,16 @@ class PostgresBackend:
                     "day": data.day.isoformat(),
                     "site": data.site,
                     "reason": data.reason,
+                    "fuente": data.fuente,
                 },
             )
             session.commit()
-            return {"day": data.day, "site": data.site, "reason": data.reason}
+            return {
+                "day": data.day,
+                "site": data.site,
+                "reason": data.reason,
+                "fuente": data.fuente,
+            }
 
     def list_slots(self, actor: Actor) -> list[dict[str, Any]]:
         self._authorize(actor, Accion.LISTAR_CUPOS)
@@ -653,6 +935,8 @@ class PostgresBackend:
             ]
 
     def book(self, actor: Actor, case_id: str, data: Any) -> dict[str, Any]:
+        if actor.rol not in ("estudiante", "uar"):
+            raise HTTPException(403, "Rol no autorizado")
         with self.Session() as session:
             row = self._load_case(session, case_id)
             self._authorize_case(actor, Accion.AGENDAR, row)
@@ -677,6 +961,9 @@ class PostgresBackend:
             except AgendaError as exc:
                 session.rollback()
                 raise HTTPException(409, "La fecha no admite citas") from exc
+            if result.get("idempotente"):
+                # Mismo cupo activo: no-op sin evento ni escritura nueva.
+                return self._case_view(session, row, actor.rol)
             append_event(
                 session,
                 tipo="cita",
@@ -701,7 +988,23 @@ class PostgresBackend:
         with self.Session() as session:
             row = self._load_case(session, case_id, for_update=True)
             cid = str(row["id"])
+            motivo_rechazo = (data.reason or "").strip()
             if row["estado"] != "TURNO_AGENDADO" or not data.identity_checked:
+                if not motivo_rechazo:
+                    motivo_rechazo = (
+                        "Cotejo de identidad no confirmado"
+                        if not data.identity_checked
+                        else "Expediente no está en TURNO_AGENDADO"
+                    )
+                append_event(
+                    session,
+                    tipo="entrega_rechazada",
+                    actor_id=uid,
+                    actor_rol=actor.rol,
+                    expediente_id=cid,
+                    datos={"recipient": data.recipient, "reason": motivo_rechazo},
+                )
+                session.commit()
                 raise HTTPException(409, "Se requiere turno e identidad verificada")
             cita_row = session.execute(
                 text(
@@ -712,6 +1015,19 @@ class PostgresBackend:
                 {"e": cid},
             ).first()
             if cita_row is None:
+                append_event(
+                    session,
+                    tipo="entrega_rechazada",
+                    actor_id=uid,
+                    actor_rol=actor.rol,
+                    expediente_id=cid,
+                    datos={
+                        "recipient": data.recipient,
+                        "reason": motivo_rechazo
+                        or "Expediente sin cita activa para entrega",
+                    },
+                )
+                session.commit()
                 raise HTTPException(409, "Se requiere turno e identidad verificada")
             cita_id = str(cita_row[0])
             new_state = (
@@ -740,13 +1056,23 @@ class PostgresBackend:
                 ),
                 {"s": new_state, "id": cid},
             )
+            session.execute(
+                text(
+                    "UPDATE agenda.citas SET estado = 'COMPLETADA' "
+                    "WHERE id = CAST(:c AS uuid)"
+                ),
+                {"c": cita_id},
+            )
+            datos_entrega: dict[str, Any] = {"recipient": data.recipient}
+            if motivo_rechazo:
+                datos_entrega["reason"] = motivo_rechazo
             append_event(
                 session,
                 tipo="entrega",
                 actor_id=uid,
                 actor_rol=actor.rol,
                 expediente_id=cid,
-                datos={"recipient": data.recipient},
+                datos=datos_entrega,
             )
             session.commit()
             row = self._load_case(session, cid)

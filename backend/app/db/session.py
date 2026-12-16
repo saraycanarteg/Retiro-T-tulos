@@ -1,4 +1,4 @@
-"""Fábrica de motor/sesiones. No se usa todavía desde main.py (lo hace C2/C6)."""
+"""Fábrica de motor/sesiones usada por PostgresBackend (C6)."""
 import os
 from collections.abc import Iterator
 from contextlib import contextmanager

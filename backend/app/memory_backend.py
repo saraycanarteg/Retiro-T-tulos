@@ -38,6 +38,7 @@ class MemoryBackend:
 
     def __init__(self, store: Store):
         self.store = store
+        self.career_directors: dict[str, str] = {}
 
     # --- autenticación ---
     def authenticate(self, request: Request) -> Actor:
@@ -71,6 +72,10 @@ class MemoryBackend:
             raise HTTPException(404, "Expediente inexistente")
         if user.rol == "estudiante" and case.student != user.id:
             raise HTTPException(404, "Expediente inexistente")
+        if user.rol == "director":
+            assigned = self.career_directors.get(case.career)
+            if assigned is not None and assigned != user.id:
+                raise HTTPException(404, "Expediente inexistente")
         if user.rol == "senescyt":
             raise HTTPException(403, "El acceso externo es solo de depósito")
         return case
@@ -99,7 +104,7 @@ class MemoryBackend:
         with self.store.lock:
             case = Case(id=uid(), student=user.id, career=data.career)
             self.store.cases[case.id] = case
-            self.store.event(case, user.id, "solicitud")
+            self.store.event(case, user.id, "solicitud", carrera=data.career)
             return self._view(case, user)
 
     def get_case(self, user: Actor, case_id: str) -> dict[str, Any]:
@@ -119,7 +124,28 @@ class MemoryBackend:
                 "CURRICULO_APROBADO" if stage == "curricular" else "EN_LEGALIZACION"
             ) if data.approved else "DETENIDO"
             case.reason = data.reason
-            self.store.event(case, user.id, stage, approved=data.approved)
+            case.detained_stage = None if data.approved else stage
+            self.store.event(
+                case, user.id, stage, approved=data.approved, reason=data.reason
+            )
+            return self._view(case, user)
+
+    def resubmit_case(self, user: Actor, case_id: str) -> dict[str, Any]:
+        if user.rol != "estudiante":
+            raise HTTPException(403, "Rol no autorizado")
+        with self.store.lock:
+            case = self._find(case_id, user)
+            if case.state != "DETENIDO":
+                raise HTTPException(409, "El expediente no está detenido")
+            if case.detained_stage not in ("curricular", "uar"):
+                raise HTTPException(409, "El expediente no tiene un impedimento registrado")
+            stage = case.detained_stage
+            case.state = (
+                "SOLICITADO" if stage == "curricular" else "CURRICULO_APROBADO"
+            )
+            case.reason = ""
+            case.detained_stage = None
+            self.store.event(case, user.id, "reingreso", etapa=stage)
             return self._view(case, user)
 
     def upload_document(self, user: Actor, case_id: str, data: Any) -> dict[str, Any]:
@@ -159,7 +185,7 @@ class MemoryBackend:
                 raise HTTPException(409, "Falta verificación de prueba")
             case.state = "LISTO_PARA_RETIRO"
             self.store.event(case, user.id, "confirmacion_demo")
-            self.store.event(case, "sistema", "aviso_simulado")
+            self.store.event(case, "sistema", "aviso_simulado", canal="simulado")
             return self._view(case, user)
 
     def add_slot(self, user: Actor, data: Any) -> dict[str, Any]:
@@ -197,7 +223,12 @@ class MemoryBackend:
             raise HTTPException(403, "Acceso denegado")
         with self.store.lock:
             return [
-                s
+                {
+                    "id": s["id"],
+                    "site": s["site"],
+                    "starts_at": s["starts_at"].astimezone(timezone.utc),
+                    "duration_minutes": s["duration_minutes"],
+                }
                 for s in self.store.slots.values()
                 if s["case_id"] is None
                 and s["starts_at"] > datetime.now(timezone.utc)
@@ -215,9 +246,16 @@ class MemoryBackend:
             case = self._find(case_id, user)
             if case.state not in ("LISTO_PARA_RETIRO", "TURNO_AGENDADO"):
                 raise HTTPException(409, "Título no disponible")
+            slot = self.store.slots.get(data.slot_id)
+            # Mismo cupo activo: idempotente (igual que PostgreSQL), sin evento nuevo.
+            if (
+                slot is not None
+                and case.appointment == data.slot_id
+                and slot["case_id"] == case.id
+            ):
+                return self._view(case, user)
             if case.appointment and not data.reason.strip():
                 raise HTTPException(422, "El reagendamiento requiere motivo")
-            slot = self.store.slots.get(data.slot_id)
             if (
                 not slot
                 or slot["case_id"] is not None
@@ -253,6 +291,18 @@ class MemoryBackend:
         with self.store.lock:
             case = self._find(case_id, user)
             if case.state != "TURNO_AGENDADO" or not data.identity_checked:
+                motivo = (data.reason or "").strip() or (
+                    "Cotejo de identidad no confirmado"
+                    if not data.identity_checked
+                    else "Expediente no está en TURNO_AGENDADO"
+                )
+                self.store.event(
+                    case,
+                    user.id,
+                    "entrega_rechazada",
+                    recipient=data.recipient,
+                    reason=motivo,
+                )
                 raise HTTPException(409, "Se requiere turno e identidad verificada")
             case.recipient = data.recipient
             case.state = (
@@ -260,6 +310,7 @@ class MemoryBackend:
                 if data.recipient == "familiar"
                 else "ENTREGADO"
             )
+            case.appointment = None
             self.store.event(case, user.id, "entrega", recipient=data.recipient)
             return self._view(case, user)
 
@@ -289,6 +340,25 @@ class MemoryBackend:
                 document_id=certificate["id"],
             )
             return {"document": certificate, "state": case.state, "demo": True}
+
+    def assign_director(self, user: Actor, career_name: str, data: Any) -> dict[str, Any]:
+        self._require(user, "uar")
+        self.career_directors[career_name] = str(data.director_id)
+        return {"career": career_name, "director_id": str(data.director_id)}
+
+    def upsert_site(self, user: Actor, data: Any) -> dict[str, Any]:
+        self._require(user, "uar")
+        return data.model_dump()
+
+    def create_calendar_version(self, user: Actor, data: Any) -> dict[str, Any]:
+        raise HTTPException(
+            501, "La administración de calendario solo está disponible con PostgreSQL"
+        )
+
+    def publish_calendar_version(self, user: Actor, version_id: str) -> dict[str, Any]:
+        raise HTTPException(
+            501, "La administración de calendario solo está disponible con PostgreSQL"
+        )
 
     def health(self) -> dict[str, Any]:
         return {"status": "ok", "mode": "demo"}

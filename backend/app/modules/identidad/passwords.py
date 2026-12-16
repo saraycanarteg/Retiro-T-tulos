@@ -1,7 +1,7 @@
 """Hash y verificación de contraseñas con Argon2id (CR-06).
 
-No se usa todavía en endpoints HTTP; C6 conecta login/sesiones y reemplaza las
-cabeceras demo. Los hashes nunca se registran en bitácora ni logs.
+Usado por `PostgresBackend.login` y `scripts/db/seed_demo.py`; los hashes nunca
+se registran en bitácora ni logs.
 """
 from argon2 import PasswordHasher, Type
 from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError

@@ -124,6 +124,7 @@ class Carrera(Base):
             _in("ces_estado", ("vigente", "no_vigente_habilitado", "no_vigente")),
             name="ces_estado_valido",
         ),
+        Index("ix_carreras_director_id", "director_id"),
         {"schema": "expedientes"},
     )
 
@@ -133,6 +134,9 @@ class Carrera(Base):
     nombre: Mapped[str] = mapped_column(String(160), unique=True, nullable=False)
     ces_estado: Mapped[str] = mapped_column(
         String(32), nullable=False, server_default=text("'vigente'")
+    )
+    director_id: Mapped[object | None] = mapped_column(
+        Uuid, ForeignKey("identidad.usuarios.id", ondelete="SET NULL")
     )
     creado_en: Mapped[object] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=text("now()")
@@ -415,6 +419,7 @@ class Cierre(Base):
     __tablename__ = "cierres"
     __table_args__ = (
         CheckConstraint("length(btrim(motivo)) > 0", name="motivo_no_vacio"),
+        CheckConstraint("length(btrim(fuente)) > 0", name="fuente_no_vacia"),
         UniqueConstraint("dia", "sede_id", name="uq_cierre_dia_sede"),
         {"schema": "agenda"},
     )
@@ -427,6 +432,9 @@ class Cierre(Base):
         Uuid, ForeignKey("agenda.sedes.id", ondelete="RESTRICT"), nullable=False
     )
     motivo: Mapped[str] = mapped_column(String(200), nullable=False)
+    fuente: Mapped[str] = mapped_column(
+        String(200), nullable=False, server_default=text("'manual'")
+    )
     creado_por: Mapped[object | None] = mapped_column(
         Uuid, ForeignKey("identidad.usuarios.id", ondelete="SET NULL")
     )

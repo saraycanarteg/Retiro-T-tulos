@@ -1,6 +1,7 @@
 """Simulacro de respaldo y restauración aislada con datos sintéticos (C4)."""
 import os
 from datetime import date, datetime, timedelta, timezone
+from uuid import uuid4
 
 import psycopg
 import pytest
@@ -19,7 +20,7 @@ from app.modules.auditoria.service import append_event
 from app.modules.identidad.sessions import create_session
 
 PASSPHRASE = "frase-de-respaldo-segura-2026"
-TARGET_DB = "retiro_restore_drill_test"
+TARGET_DB = f"retiro_restore_drill_test_{uuid4().hex[:8]}"
 
 
 @pytest.fixture(autouse=True)

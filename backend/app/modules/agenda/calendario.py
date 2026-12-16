@@ -237,6 +237,18 @@ def publicar_version_calendario(
 ) -> dict[str, Any]:
     """Publica una versión y degrada la vigente anterior del mismo año."""
     ahora_utc = _to_utc(ahora)
+    pre = session.execute(
+        text(
+            "SELECT anio FROM agenda.calendario_versiones WHERE id = CAST(:id AS uuid)"
+        ),
+        {"id": str(version_id)},
+    ).first()
+    if pre is None:
+        raise VersionNoEncontrada(f"Versión de calendario inexistente: {version_id}")
+    # Mismo lock por año que crear_version_calendario: serializa publicaciones.
+    session.execute(
+        text("SELECT pg_advisory_xact_lock(:k)"), {"k": 772000 + int(pre[0])}
+    )
     row = session.execute(
         text(
             """
