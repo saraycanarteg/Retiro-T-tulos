@@ -81,11 +81,13 @@ ser su dueño (transferencia por el DBA).
 
 ### Autenticación
 
-- `POST /auth/login` con `{"usuario": "...", "password": "..."}` devuelve
-  `{usuario, rol, token, expires_in}` y fija cookie `sesion` (`HttpOnly`,
-  `SameSite=Lax`, **`Secure` por defecto**). Enviar luego
-  `Authorization: Bearer <token>` o la cookie. Para HTTP local sin TLS, iniciar
-  con `ESPE_COOKIE_SECURE=0` (el token Bearer sigue funcionando).
+- `POST /auth/login` acepta `{"usuario": ..., "password": ...}` o el alias
+  `{"username": ..., "password": ...}` que envía `frontend/src/App.tsx`. Devuelve
+  `{usuario, rol, token, expires_in}` y, por compatibilidad con el frontend,
+  también `{role, user_id, username, access_token}`; fija cookie `sesion`
+  (`HttpOnly`, `SameSite=Lax`, **`Secure` por defecto**). Enviar luego
+  `Authorization: Bearer <access_token>` (o `token`) o la cookie. Para HTTP local
+  sin TLS, iniciar con `ESPE_COOKIE_SECURE=0` (Bearer sigue funcionando).
 - `POST /auth/logout` revoca la sesión y limpia la cookie con los mismos
   atributos. `GET /auth/me` devuelve `{id, rol}`.
 - **Las cabeceras demo están deshabilitadas por defecto en PostgreSQL.** Solo se
@@ -156,12 +158,26 @@ ser su dueño (transferencia por el DBA).
   `--network host`, válido en Linux; en Windows/macOS usar binarios locales o
   Docker Desktop con ajuste de red.
 
+## Frontend (`main`)
+
+El frontend React/Vite de `frontend/` usa proxy `/api → 127.0.0.1:8000` y espera
+las rutas del contrato (`/slots`, `/cases`, `/review/uar`, `/appointment`,
+`/confirm`, `/deliver`, `/delivery-certificate`). El login real contra PostgreSQL
+ya es compatible (`username` → `role`/`user_id`/`access_token`). Las cuentas demo
+hardcodeadas `estudiante.demo` / `uar.demo` no llaman a `/auth/login` y usan
+cabeceras `X-Demo-*`: funcionan con `app.main:app` en memoria o habilitando
+`ESPE_ALLOW_DEMO_AUTH=1` solo en desarrollo. Para demo contra PostgreSQL, usar
+login real con usuarios de `seed_demo.py` o adaptar el frontend. Las rutas nuevas
+(`/sites`, `/calendar/...`, `/careers/.../director`, `/resubmit`) aún no se
+consumen desde la UI.
+
 ## Pruebas
 
-- Sin `TEST_DATABASE_URL`: `19 passed, 37 skipped`.
+- Sin `TEST_DATABASE_URL`: `19 passed, 38 skipped`.
 - Con PostgreSQL 16 desechable (`TEST_DATABASE_URL` con nombre de base que
   contenga `test`; el fixture se niega a borrar esquemas de otras bases):
-  `56 passed`, incluidos API+PostgreSQL con rol `espe_app`, login/logout,
-  reingreso, director por carrera, calendario/sedes, agenda, auditoría, roles,
-  respaldos cifrados y restauración aislada.
-- OpenAPI regenerado en `openapi.json` (`0.4.0`, 19 paths).
+  `57 passed`, incluidos API+PostgreSQL con rol `espe_app`, login/logout,
+  contrato de login del frontend, reingreso, director por carrera,
+  calendario/sedes, agenda, auditoría, roles, respaldos cifrados y restauración
+  aislada.
+- OpenAPI regenerado en `openapi.json` (`0.4.1`, 19 paths).

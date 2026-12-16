@@ -198,10 +198,16 @@ class PostgresBackend:
             )
             session.commit()
             return {
+                # Contrato backend original
                 "usuario": row["usuario"],
                 "rol": role,
                 "token": token,
                 "expires_in": int(DEFAULT_TTL.total_seconds()),
+                # Compatibilidad con frontend/src/App.tsx (role, user_id, username, access_token)
+                "role": role,
+                "user_id": uid,
+                "username": row["usuario"],
+                "access_token": token,
             }
 
     def logout(self, request: Request) -> dict[str, Any]:

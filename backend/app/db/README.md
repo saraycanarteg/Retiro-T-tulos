@@ -78,11 +78,14 @@ ESPE_APP_URL='postgresql+psycopg://espe_app:app_local_test_password@127.0.0.1:55
 - **`ESPE_ALLOW_DEMO_AUTH` está deshabilitado por defecto**; solo `"1"` (o
   `create_app(..., allow_demo_auth=True)`) habilita cabeceras demo contra
   PostgreSQL, y exige usuario/rol existentes. En producción no debe usarse.
-- Login (`POST /auth/login`): Argon2id con verificación contra hash ficticio cuando
-  el usuario no existe/inactivo (mitiga timing), búsqueda determinista por
-  `usuario` y luego `correo`, sesión con token opaco (solo hash en BD), cookie
-  `sesion` `HttpOnly`/`SameSite=Lax`/**`Secure` por defecto**
-  (`ESPE_COOKIE_SECURE=0` solo para HTTP local) y token en JSON para Bearer.
+- Login (`POST /auth/login`): acepta `usuario` o el alias `username` del frontend;
+  Argon2id con verificación contra hash ficticio cuando el usuario no
+  existe/inactivo (mitiga timing), búsqueda determinista por `usuario` y luego
+  `correo`, sesión con token opaco (solo hash en BD), cookie `sesion`
+  `HttpOnly`/`SameSite=Lax`/**`Secure` por defecto** (`ESPE_COOKIE_SECURE=0`
+  solo para HTTP local). Respuesta: `{usuario, rol, token, expires_in}` +
+  `{role, user_id, username, access_token}` para compatibilidad con
+  `frontend/src/App.tsx`.
 - `POST /auth/logout` revoca y limpia cookie con los mismos atributos;
   `GET /auth/me` devuelve `{id, rol}`. Usuarios multi-rol: precedencia
   `estudiante > director > uar > senescyt`.
@@ -173,16 +176,17 @@ TEST_DATABASE_URL="$DATABASE_MIGRATION_URL" \
 - `tests/conftest.py` exige que el nombre de la base de `TEST_DATABASE_URL`
   contenga `test` (o `ESPE_ALLOW_NON_TEST_DB=1` explícito con warning) antes de
   borrar esquemas.
-- Sin `TEST_DATABASE_URL`: `19 passed, 37 skipped` (las pruebas que requieren
+- Sin `TEST_DATABASE_URL`: `19 passed, 38 skipped` (las pruebas que requieren
   PostgreSQL se omiten; la suite en memoria de Alexander sigue intacta).
-- Con PostgreSQL: `56 passed` (esquema, authz, contraseñas, auditoría, roles,
+- Con PostgreSQL: `57 passed` (esquema, authz, contraseñas, auditoría, roles,
   sesiones, agenda/calendario, cifrado, restauración, API memoria e integración
-  API+PostgreSQL con `espe_app`).
+  API+PostgreSQL con `espe_app`, incluido el contrato de login del frontend).
 - CI: `.github/workflows/ci.yml` ejecuta job unitario (sin DB + OpenAPI sync) y
   job de integración con servicio `postgres:16`, `alembic upgrade/check` y suite
   completa (instala `postgresql-client` para los binarios de respaldo).
-- OpenAPI: `0.4.0`, 19 paths; regenerar `backend/openapi.json` con
-  `app.openapi()` si cambian rutas/modelos.
+- OpenAPI: `0.4.1`, 19 paths; regenerar `backend/openapi.json` con
+  `app.openapi()` si cambian rutas/modelos. El frontend de `main` ya está
+  integrado en esta rama; su login real es compatible con `/auth/login`.
 
 ## Límites y pendientes
 

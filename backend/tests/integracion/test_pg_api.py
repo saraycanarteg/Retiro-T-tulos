@@ -713,6 +713,28 @@ def test_login_logout_cookie_y_token_revocado(db_engine, pg_client):
     )
 
 
+def test_login_acepta_contrato_del_frontend(db_engine, pg_client):
+    client = pg_client
+    uid = _seed_user(db_engine, "front_user", "estudiante")
+    response = client.post(
+        "/auth/login", json={"username": "front_user", "password": PASSWORD}
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    # Campos que consume frontend/src/App.tsx + contrato backend preservado.
+    assert body["role"] == "estudiante"
+    assert body["user_id"] == uid
+    assert body["username"] == "front_user"
+    assert body["access_token"] == body["token"]
+    assert body["rol"] == "estudiante"
+    assert body["usuario"] == "front_user"
+    assert body["expires_in"] > 0
+    me = client.get(
+        "/auth/me", headers={"Authorization": f"Bearer {body['access_token']}"}
+    )
+    assert me.status_code == 200 and me.json() == {"id": uid, "rol": "estudiante"}
+
+
 def test_auth_demo_deshabilitado_por_defecto_y_modo_explicito(db_engine, app_dsn):
     uid = _seed_user(db_engine, "demo_user", "uar")
     app = create_app(app_dsn)

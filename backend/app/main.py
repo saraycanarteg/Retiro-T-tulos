@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import Depends, FastAPI, Response
 from fastapi import Request as FastAPIRequest
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import AliasChoices, BaseModel, Field, field_validator, model_validator
 
 from .domain import Store
 from .memory_backend import MemoryBackend
@@ -148,7 +148,13 @@ class DeliveryCertificate(BaseModel):
 
 
 class LoginRequest(BaseModel):
-    usuario: str = Field(min_length=1, max_length=254)
+    # Acepta el contrato del backend (`usuario`) y el del frontend (`username`).
+    usuario: str = Field(
+        min_length=1,
+        max_length=254,
+        validation_alias=AliasChoices("usuario", "username"),
+        description="Usuario o correo; también se acepta el alias 'username'.",
+    )
     password: str = Field(min_length=1, max_length=256)
 
     @field_validator("usuario")
@@ -279,7 +285,7 @@ def create_app(
     )
     application = FastAPI(
         title="Títulos ESPE — prototipo",
-        version="0.4.0",
+        version="0.4.1",
         description=(
             "API de emisión y retiro de títulos. Con database_url/RETIRO_DB_URL usa "
             "PostgreSQL, sesiones, RBAC, auditoría y agenda; create_app(demo=True) "
