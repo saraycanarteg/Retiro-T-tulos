@@ -404,15 +404,29 @@ class PostgresBackend:
             ).scalar_one()
         )
 
-    def _active_appointment(self, session: Session, case_id: str) -> str | None:
+    def _active_slot(self, session: Session, case_id: str) -> dict[str, Any] | None:
         row = session.execute(
             text(
-                "SELECT cupo_id FROM agenda.citas "
-                "WHERE expediente_id = CAST(:e AS uuid) AND estado = 'ACTIVA' LIMIT 1"
+                "SELECT cu.id AS slot_id, s.nombre AS site, cu.inicia_en, cu.duracion_minutos "
+                "FROM agenda.citas AS ci "
+                "JOIN agenda.cupos AS cu ON cu.id = ci.cupo_id "
+                "JOIN agenda.sedes AS s ON s.id = cu.sede_id "
+                "WHERE ci.expediente_id = CAST(:e AS uuid) AND ci.estado = 'ACTIVA' LIMIT 1"
             ),
             {"e": case_id},
-        ).first()
-        return str(row[0]) if row is not None else None
+        ).mappings().first()
+        return self._slot_view(row) if row is not None else None
+
+    @staticmethod
+    def _slot_view(row: Any) -> dict[str, Any] | None:
+        if row["slot_id"] is None:
+            return None
+        return {
+            "id": str(row["slot_id"]),
+            "site": row["site"],
+            "starts_at": row["inicia_en"].isoformat(),
+            "duration_minutes": row["duracion_minutos"],
+        }
 
     def _documents(self, session: Session, case_id: str) -> list[dict[str, Any]]:
         rows = session.execute(
@@ -486,12 +500,14 @@ class PostgresBackend:
 
     def _case_view(self, session: Session, row: Any, actor_role: str) -> dict[str, Any]:
         cid = str(row["id"])
+        slot = self._active_slot(session, cid)
         result: dict[str, Any] = {
             "id": cid,
             "career": row["career"],
             "state": row["estado"],
             "reason": row["motivo"] or "",
-            "appointment": self._active_appointment(session, cid),
+            "appointment": slot["id"] if slot else None,
+            "appointment_slot": slot,
             "created_at": row["creado_en"].isoformat() if row["creado_en"] else None,
             "updated_at": row["actualizado_en"].isoformat() if row["actualizado_en"] else None,
         }
@@ -565,12 +581,15 @@ class PostgresBackend:
                     "SELECT e.id, e.estudiante_id, e.estado, e.motivo, "
                     "       e.creado_en, e.actualizado_en, "
                     "       c.nombre AS career, u.usuario AS student_username, "
-                    "       ci.cupo_id AS appointment, en.receptor AS recipient "
+                    "       cu.id AS slot_id, s.nombre AS site, cu.inicia_en, "
+                    "       cu.duracion_minutos, en.receptor AS recipient "
                     "FROM expedientes.expedientes AS e "
                     "JOIN expedientes.carreras AS c ON c.id = e.carrera_id "
                     "JOIN identidad.usuarios AS u ON u.id = e.estudiante_id "
                     "LEFT JOIN agenda.citas AS ci "
                     "       ON ci.expediente_id = e.id AND ci.estado = 'ACTIVA' "
+                    "LEFT JOIN agenda.cupos AS cu ON cu.id = ci.cupo_id "
+                    "LEFT JOIN agenda.sedes AS s ON s.id = cu.sede_id "
                     "LEFT JOIN expedientes.entregas AS en "
                     "       ON en.expediente_id = e.id "
                     f"{where} "
@@ -581,12 +600,14 @@ class PostgresBackend:
             ).mappings().all()
             items: list[dict[str, Any]] = []
             for r in rows:
+                slot = self._slot_view(r)
                 item: dict[str, Any] = {
                     "id": str(r["id"]),
                     "career": r["career"],
                     "state": r["estado"],
                     "reason": r["motivo"] or "",
-                    "appointment": str(r["appointment"]) if r["appointment"] is not None else None,
+                    "appointment": slot["id"] if slot else None,
+                    "appointment_slot": slot,
                     "created_at": r["creado_en"].isoformat() if r["creado_en"] else None,
                     "updated_at": r["actualizado_en"].isoformat() if r["actualizado_en"] else None,
                 }

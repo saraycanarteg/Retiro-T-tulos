@@ -67,6 +67,8 @@ def test_booking_and_delivery(client):
     assert client.post(url + "/appointment", json={"slot_id": "s1"}, headers=headers("estudiante")).status_code == 200
     assert client.post(url + "/appointment", json={"slot_id": "s2"}, headers=headers("uar")).status_code == 422
     assert client.post(url + "/appointment", json={"slot_id": "s2", "reason": "Cambio"}, headers=headers("uar")).status_code == 200
+    booked = client.get(url, headers=headers("estudiante")).json()
+    assert booked["appointment"] == booked["appointment_slot"]["id"] == "s2"
     assert client.post(url + "/deliver", json={"identity_checked": False}, headers=headers("uar")).status_code == 409
     assert client.post(url + "/deliver", json={"identity_checked": True}, headers=headers("uar")).status_code == 200
     assert client.post(url + "/deliver", json={"identity_checked": True}, headers=headers("uar")).status_code == 409

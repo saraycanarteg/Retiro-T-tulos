@@ -1,4 +1,5 @@
-import { defineConfig, loadEnv } from 'vite';
+import { loadEnv } from 'vite';
+import { defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
 
 export default defineConfig(({ mode }) => {
@@ -7,6 +8,7 @@ export default defineConfig(({ mode }) => {
   const port = Number(env.VITE_PORT) || 5174;
   return {
     plugins: [react()],
+    test: { environment: 'jsdom', testTimeout: 20000 },
     server: {
       host: 'localhost',
       port,

@@ -125,7 +125,8 @@ ser su dueño (transferencia por el DBA).
   director: solo carreras asignadas; UAR: todos con `student_username`; SENESCYT:
   `403`). `GET /cases/{id}` para UAR devuelve `documents`, `history`, `recipient`,
   `delivery_certificate`, `student_username` y `appointment` (activo o `null` tras
-  la entrega).
+  la entrega). Ambas rutas incluyen `appointment_slot` (`id`, `site`, `starts_at`,
+  `duration_minutes`) para mostrar la fecha del turno, que ya no figura en `/slots`.
 - Para ejecutar el frontend (`frontend/`) contra un puerto distinto de `8000`:
   `VITE_API_TARGET=http://127.0.0.1:8010 npm run dev`.
 - Rechazo de entrega: `POST /cases/{id}/deliver` con `identity_checked=false` o
@@ -200,12 +201,12 @@ El frontend React/Vite de `frontend/` usa proxy `/api → 127.0.0.1:8000` y espe
 las rutas del contrato (`/slots`, `/cases`, `/review/uar`, `/appointment`,
 `/confirm`, `/deliver`, `/delivery-certificate`). El login real contra PostgreSQL
 ya es compatible (`username` → `role`/`user_id`/`access_token`). Las cuentas demo
-hardcodeadas `estudiante.demo` / `uar.demo` no llaman a `/auth/login` y usan
+hardcodeadas `estudiante.demo` / `director.demo` / `uar.demo` no llaman a `/auth/login` y usan
 cabeceras `X-Demo-*`: funcionan con `app.main:app` en memoria o habilitando
 `ESPE_ALLOW_DEMO_AUTH=1` solo en desarrollo. Para demo contra PostgreSQL, usar
-login real con usuarios de `seed_demo.py` o adaptar el frontend. Las rutas nuevas
-(`/sites`, `/calendar/...`, `/careers/.../director`, `/resubmit`) aún no se
-consumen desde la UI.
+login real con usuarios de `seed_demo.py`. La UI también consume
+`/review/curricular`, `/resubmit` y `/careers/.../director`. Aún no tienen pantalla
+`/sites`, `/calendar/...` ni el depósito de SENESCYT (`/documents`).
 
 ## Pruebas
 

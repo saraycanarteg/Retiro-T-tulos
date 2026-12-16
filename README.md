@@ -29,8 +29,8 @@ Abrir `http://127.0.0.1:8080` (o `PUERTO_WEB` configurado en `.env`).
 # Sin base de datos (unitarias + contrato + cripto + almacenamiento local)
 cd backend && python -m pytest -q
 
-# Frontend (typecheck + build)
-cd frontend && npm ci && npm run build
+# Frontend (pruebas de interfaz + typecheck + build)
+cd frontend && npm ci && npm test && npm run build
 ```
 
 Con PostgreSQL 16 (`TEST_DATABASE_URL`) y un endpoint S3 (`TEST_S3_ENDPOINT`, `TEST_S3_ACCESS_KEY`, `TEST_S3_SECRET_KEY`), `pytest` ejecuta las 70 pruebas completas (esquema, roles `espe_app`, auditoría, agenda, respaldos, PKI/OCSP/CRL, rotación de perfiles y S3 SigV4). Ver también `.github/workflows/ci.yml`.
