@@ -153,10 +153,14 @@ ser su dueño (transferencia por el DBA).
 - Modo memoria: sin login/sesiones reales, sin calendario configurable (fijo
   2027/Guayaquil) y con diferencias de alcance (no aplica director por carrera ni
   PDF); usar solo para demo/tests.
-- El lockfile se compila para Windows (`colorama` incluido); en Linux funciona
-  igual salvo esa dependencia opcional. `pg_dump`/`pg_restore` vía Docker usa
-  `--network host`, válido en Linux; en Windows/macOS usar binarios locales o
-  Docker Desktop con ajuste de red.
+- `requirements-lock.txt` está compilado para Linux/CI con hashes
+  (`pip install --only-binary :all: --require-hashes`); en Windows usar
+  `requirements.txt` o regenerar el lock con `--python-platform windows
+  --generate-hashes`. `ESPE_BACKUP_USE_DOCKER=1` fuerza `pg_dump`/`pg_restore`
+  desde `postgres:16-alpine` (el CI lo usa para evitar desajustes de versión con
+  el cliente del runner). El fallback Docker usa `--network host`, válido en
+  Linux; en Windows/macOS usar binarios locales o Docker Desktop con red
+  configurada.
 
 ## Frontend (`main`)
 

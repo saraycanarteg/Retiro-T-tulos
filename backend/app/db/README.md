@@ -151,9 +151,10 @@ ESPE_APP_URL='postgresql+psycopg://espe_app:app_local_test_password@127.0.0.1:55
   contraseña. `run_restore_drill` restaura en base aislada, compara snapshots por
   tabla, valida la cadena de auditoría y reporta errores de limpieza (no los
   oculta).
-- `pg_dump`/`pg_restore`: binarios locales si existen; si no, Docker
-  (`postgres:16-alpine`, `--network host` para bases locales Linux). En
-  Windows/macOS usar binarios locales o Docker Desktop con red configurada.
+- `pg_dump`/`pg_restore`: binarios locales si existen; `ESPE_BACKUP_USE_DOCKER=1`
+  fuerza Docker (`postgres:16-alpine`, `--network host` para bases locales Linux),
+  como hace el CI para que el cliente coincida con el servidor. En Windows/macOS
+  usar binarios locales o Docker Desktop con red configurada.
   `--no-owner --no-privileges`: re-ejecutar `scripts/db/roles.py` tras restaurar.
 
 ## Cómo probar
@@ -204,5 +205,9 @@ TEST_DATABASE_URL="$DATABASE_MIGRATION_URL" \
   antes de revertir. `0004_endurecimiento` no revierte datos.
 - Las pruebas de integración usan fechas futuras dinámicas; el calendario y los
   feriados de cada año deben publicarse por API para años distintos de 2027.
-- El lockfile se compila para Windows (incluye `colorama`); en Linux funciona
-  igual salvo esa dependencia opcional.
+- `requirements-lock.txt` está compilado para Linux/CI con hashes
+  (`pip install --only-binary :all: --require-hashes`); en Windows usar
+  `requirements.txt` o regenerar el lock con `--python-platform windows
+  --generate-hashes`. El CI usa `POSTGRES_HOST_AUTH_METHOD=trust` en el servicio
+  efímero y DSN sin contraseña; `ESPE_BACKUP_USE_DOCKER=1` evita desajustes entre
+  el cliente PostgreSQL del runner y el servidor 16.

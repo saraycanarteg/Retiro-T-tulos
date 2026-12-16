@@ -6,9 +6,9 @@ Variables de entorno:
   ESPE_APP_PASSWORD        contraseña para espe_app (obligatoria)
   ESPE_MIGRADOR_PASSWORD   contraseña para espe_migrador (opcional)
 
-Ejemplo:
-  DATABASE_ADMIN_URL=postgresql+psycopg://retiro:retiro@127.0.0.1:55433/retiro_test \
-  ESPE_APP_PASSWORD=app_local_password \
+Ejemplo (DSN y contraseñas en variables de entorno, nunca en el repositorio):
+  export DATABASE_ADMIN_URL='postgresql+psycopg://USUARIO@HOST:PUERTO/BASE'
+  export ESPE_APP_PASSWORD="$ESPE_APP_PASSWORD"
   python scripts/db/roles.py
 """
 import os

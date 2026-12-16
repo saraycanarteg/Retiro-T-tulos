@@ -4,13 +4,13 @@
 La frase de respaldo se lee de la variable de entorno ESPE_BACKUP_PASSPHRASE
 (mínimo 12 caracteres); nunca se pasa por argumento de línea de comandos.
 
-Ejemplos (preferir DSN en variables de entorno para no exponerlos en argv):
-  export ESPE_BACKUP_PASSPHRASE='frase-larga-de-respaldo'
-  export DATABASE_BACKUP_URL='postgresql+psycopg://retiro:retiro@127.0.0.1:55433/retiro_test'
+Ejemplos (DSN y frase en variables de entorno para no exponerlos en argv):
+  export ESPE_BACKUP_PASSPHRASE="$ESPE_BACKUP_PASSPHRASE"
+  export DATABASE_BACKUP_URL='postgresql+psycopg://USUARIO@HOST:PUERTO/BASE'
   python scripts/db/backup_restore.py backup --output backups/retiro.rtb
   python scripts/db/backup_restore.py drill
 
-  export ESPE_RESTORE_URL='postgresql+psycopg://retiro:retiro@127.0.0.1:55433/retiro_restaurada'
+  export ESPE_RESTORE_URL='postgresql+psycopg://USUARIO@HOST:PUERTO/BASE_RESTAURADA'
   python scripts/db/backup_restore.py restore --backup backups/retiro.rtb
 """
 from __future__ import annotations

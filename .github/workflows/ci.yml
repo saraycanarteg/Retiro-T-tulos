@@ -18,7 +18,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install dependencies
-        run: pip install -r backend/requirements-lock.txt
+        run: "pip install --only-binary :all: --require-hashes -r backend/requirements-lock.txt"
       - name: Pytest sin base de datos
         working-directory: backend
         run: python -m pytest -q
@@ -43,8 +43,9 @@ jobs:
         image: postgres:16-alpine
         env:
           POSTGRES_USER: retiro
-          POSTGRES_PASSWORD: retiro
           POSTGRES_DB: retiro_test
+          # Contenedor efímero de CI: autenticación local sin contraseña.
+          POSTGRES_HOST_AUTH_METHOD: trust
         ports:
           - 5432:5432
         options: >-
@@ -53,19 +54,18 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     env:
-      TEST_DATABASE_URL: postgresql+psycopg://retiro:retiro@127.0.0.1:5432/retiro_test
-      DATABASE_MIGRATION_URL: postgresql+psycopg://retiro:retiro@127.0.0.1:5432/retiro_test
+      # Sin usuario:contraseña en la URL; el servicio de CI usa trust local.
+      TEST_DATABASE_URL: postgresql+psycopg://retiro@127.0.0.1:5432/retiro_test
+      DATABASE_MIGRATION_URL: postgresql+psycopg://retiro@127.0.0.1:5432/retiro_test
+      # Usa pg_dump/pg_restore de postgres:16-alpine y evita desajustes con el cliente del runner.
+      ESPE_BACKUP_USE_DOCKER: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Instalar cliente PostgreSQL (pg_dump/pg_restore)
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y postgresql-client
       - name: Install dependencies
-        run: pip install -r backend/requirements-lock.txt
+        run: "pip install --only-binary :all: --require-hashes -r backend/requirements-lock.txt"
       - name: Migraciones y verificación de esquema
         working-directory: backend
         run: |

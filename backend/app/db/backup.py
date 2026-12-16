@@ -341,6 +341,12 @@ def _docker_base(parts: dict[str, Any], image: str) -> tuple[list[str], str, dic
     )
 
 
+def _resolve_use_docker(use_docker: bool | None) -> bool:
+    if use_docker is not None:
+        return use_docker
+    return os.getenv("ESPE_BACKUP_USE_DOCKER", "0") == "1"
+
+
 def dump_database(
     database_url: str,
     output_file: str | Path,
@@ -351,6 +357,7 @@ def dump_database(
 ) -> Path:
     output_file = Path(output_file)
     output_file.parent.mkdir(parents=True, exist_ok=True)
+    use_docker = _resolve_use_docker(use_docker)
     binary = None if use_docker else _pg_binary("pg_dump", pg_bin)
     parts = _pg_parts(database_url)
 
@@ -412,6 +419,7 @@ def restore_database(
     dump_file = Path(dump_file)
     if not dump_file.is_file():
         raise BackupError(f"Archivo de volcado inexistente: {dump_file}")
+    use_docker = _resolve_use_docker(use_docker)
     binary = None if use_docker else _pg_binary("pg_restore", pg_bin)
     parts = _pg_parts(target_url)
 
