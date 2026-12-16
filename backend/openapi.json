@@ -2,8 +2,8 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Títulos ESPE — prototipo",
-    "description": "Identidades y verificación simuladas. Solo para desarrollo local.",
-    "version": "0.1.0"
+    "description": "API de emisión y retiro de títulos. Modo memoria para demo/pruebas; con DATABASE_URL usa PostgreSQL, sesiones, RBAC, auditoría y agenda.",
+    "version": "0.3.0"
   },
   "paths": {
     "/health": {
@@ -22,45 +22,87 @@
         }
       }
     },
+    "/auth/login": {
+      "post": {
+        "summary": "Login",
+        "operationId": "login_auth_login_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoginRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/auth/logout": {
+      "post": {
+        "summary": "Logout",
+        "operationId": "logout_auth_logout_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/auth/me": {
+      "get": {
+        "summary": "Me",
+        "operationId": "me_auth_me_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
     "/cases": {
       "post": {
         "summary": "Create",
         "operationId": "create_cases_post",
-        "parameters": [
-          {
-            "name": "x-demo-user",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "X-Demo-User"
-            }
-          },
-          {
-            "name": "x-demo-role",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "enum": [
-                "estudiante",
-                "director",
-                "uar",
-                "senescyt"
-              ],
-              "type": "string",
-              "title": "X-Demo-Role"
-            }
-          }
-        ],
         "requestBody": {
-          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/Request"
               }
             }
-          }
+          },
+          "required": true
         },
         "responses": {
           "201": {
@@ -96,30 +138,6 @@
             "schema": {
               "type": "string",
               "title": "Case Id"
-            }
-          },
-          {
-            "name": "x-demo-user",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "X-Demo-User"
-            }
-          },
-          {
-            "name": "x-demo-role",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "enum": [
-                "estudiante",
-                "director",
-                "uar",
-                "senescyt"
-              ],
-              "type": "string",
-              "title": "X-Demo-Role"
             }
           }
         ],
@@ -171,30 +189,6 @@
               "type": "string",
               "title": "Stage"
             }
-          },
-          {
-            "name": "x-demo-user",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "X-Demo-User"
-            }
-          },
-          {
-            "name": "x-demo-role",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "enum": [
-                "estudiante",
-                "director",
-                "uar",
-                "senescyt"
-              ],
-              "type": "string",
-              "title": "X-Demo-Role"
-            }
           }
         ],
         "requestBody": {
@@ -241,30 +235,6 @@
             "schema": {
               "type": "string",
               "title": "Case Id"
-            }
-          },
-          {
-            "name": "x-demo-user",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "X-Demo-User"
-            }
-          },
-          {
-            "name": "x-demo-role",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "enum": [
-                "estudiante",
-                "director",
-                "uar",
-                "senescyt"
-              ],
-              "type": "string",
-              "title": "X-Demo-Role"
             }
           }
         ],
@@ -313,30 +283,6 @@
               "type": "string",
               "title": "Case Id"
             }
-          },
-          {
-            "name": "x-demo-user",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "X-Demo-User"
-            }
-          },
-          {
-            "name": "x-demo-role",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "enum": [
-                "estudiante",
-                "director",
-                "uar",
-                "senescyt"
-              ],
-              "type": "string",
-              "title": "X-Demo-Role"
-            }
           }
         ],
         "responses": {
@@ -362,97 +308,35 @@
       }
     },
     "/slots": {
-      "post": {
-        "summary": "Add Slot",
-        "operationId": "add_slot_slots_post",
-        "parameters": [
-          {
-            "name": "x-demo-user",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "X-Demo-User"
-            }
-          },
-          {
-            "name": "x-demo-role",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "enum": [
-                "estudiante",
-                "director",
-                "uar",
-                "senescyt"
-              ],
-              "type": "string",
-              "title": "X-Demo-Role"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/Slot"
-              }
-            }
-          }
-        },
+      "get": {
+        "summary": "Slots",
+        "operationId": "slots_slots_get",
         "responses": {
-          "201": {
+          "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {}
               }
             }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
           }
         }
       },
-      "get": {
-        "summary": "Slots",
-        "operationId": "slots_slots_get",
-        "parameters": [
-          {
-            "name": "x-demo-user",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "X-Demo-User"
+      "post": {
+        "summary": "Add Slot",
+        "operationId": "add_slot_slots_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Slot"
+              }
             }
           },
-          {
-            "name": "x-demo-role",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "enum": [
-                "estudiante",
-                "director",
-                "uar",
-                "senescyt"
-              ],
-              "type": "string",
-              "title": "X-Demo-Role"
-            }
-          }
-        ],
+          "required": true
+        },
         "responses": {
-          "200": {
+          "201": {
             "description": "Successful Response",
             "content": {
               "application/json": {
@@ -477,41 +361,15 @@
       "post": {
         "summary": "Add Closure",
         "operationId": "add_closure_calendar_closures_post",
-        "parameters": [
-          {
-            "name": "x-demo-user",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "X-Demo-User"
-            }
-          },
-          {
-            "name": "x-demo-role",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "enum": [
-                "estudiante",
-                "director",
-                "uar",
-                "senescyt"
-              ],
-              "type": "string",
-              "title": "X-Demo-Role"
-            }
-          }
-        ],
         "requestBody": {
-          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/Closure"
               }
             }
-          }
+          },
+          "required": true
         },
         "responses": {
           "201": {
@@ -547,30 +405,6 @@
             "schema": {
               "type": "string",
               "title": "Case Id"
-            }
-          },
-          {
-            "name": "x-demo-user",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "X-Demo-User"
-            }
-          },
-          {
-            "name": "x-demo-role",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "enum": [
-                "estudiante",
-                "director",
-                "uar",
-                "senescyt"
-              ],
-              "type": "string",
-              "title": "X-Demo-Role"
             }
           }
         ],
@@ -619,30 +453,6 @@
               "type": "string",
               "title": "Case Id"
             }
-          },
-          {
-            "name": "x-demo-user",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "X-Demo-User"
-            }
-          },
-          {
-            "name": "x-demo-role",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "enum": [
-                "estudiante",
-                "director",
-                "uar",
-                "senescyt"
-              ],
-              "type": "string",
-              "title": "X-Demo-Role"
-            }
           }
         ],
         "requestBody": {
@@ -689,30 +499,6 @@
             "schema": {
               "type": "string",
               "title": "Case Id"
-            }
-          },
-          {
-            "name": "x-demo-user",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "X-Demo-User"
-            }
-          },
-          {
-            "name": "x-demo-role",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "enum": [
-                "estudiante",
-                "director",
-                "uar",
-                "senescyt"
-              ],
-              "type": "string",
-              "title": "X-Demo-Role"
             }
           }
         ],
@@ -879,6 +665,28 @@
         },
         "type": "object",
         "title": "HTTPValidationError"
+      },
+      "LoginRequest": {
+        "properties": {
+          "usuario": {
+            "type": "string",
+            "maxLength": 254,
+            "minLength": 1,
+            "title": "Usuario"
+          },
+          "password": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Password"
+          }
+        },
+        "type": "object",
+        "required": [
+          "usuario",
+          "password"
+        ],
+        "title": "LoginRequest"
       },
       "Request": {
         "properties": {

@@ -1,29 +1,99 @@
-# Backend de Alexander
+# Backend — API del prototipo
 
-Prototipo local FastAPI. Ejecutar desde la carpeta backend con Python 3.12.
+FastAPI + Pydantic. Funciona en dos modos con el mismo contrato:
 
-~~~powershell
+- **Memoria (por defecto):** para pruebas rápidas y demo sin base de datos. Las
+  cabeceras `X-Demo-User` / `X-Demo-Role` identifican al actor; los datos se
+  pierden al detener el proceso.
+- **PostgreSQL (C6):** `create_app(database_url)` o variable `RETIRO_DB_URL`.
+  Usa el esquema/migraciones de `app/db`, sesiones con cookie/Bearer, RBAC,
+  auditoría encadenada, calendario versionado y reservas transaccionales.
+
+## Ejecución local
+
+```powershell
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 .\.venv\Scripts\python.exe -m pytest -q
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
-~~~
+```
 
-Abrir http://127.0.0.1:8000/docs para consultar OpenAPI. En las operaciones protegidas indicar X-Demo-User y X-Demo-Role. Roles de prueba: estudiante, director, uar, senescyt.
+Abrir http://127.0.0.1:8000/docs. En modo memoria, las operaciones protegidas
+requieren `X-Demo-User` y `X-Demo-Role` (`estudiante`, `director`, `uar`,
+`senescyt`).
+
+## Modo PostgreSQL
+
+Requisitos: PostgreSQL 16 (o 17) y las dependencias de `requirements.txt`.
+Migrar y aprovisionar roles (ver `app/db/README.md`):
+
+```bash
+cd backend
+export DATABASE_MIGRATION_URL='postgresql+psycopg://retiro:retiro@127.0.0.1:55433/retiro_test'
+uv run --with-requirements requirements.txt alembic upgrade head
+cd ..
+DATABASE_ADMIN_URL="$DATABASE_MIGRATION_URL" \
+  ESPE_APP_PASSWORD='app_local_test_password' \
+  python scripts/db/roles.py
+DATABASE_ADMIN_URL="$DATABASE_MIGRATION_URL" \
+  ESPE_DEMO_PASSWORD='Demo-segura-2026' \
+  python scripts/db/seed_demo.py
+```
+
+Arrancar la API con el rol de mínimo privilegio `espe_app`:
+
+```bash
+cd backend
+RETIRO_DB_URL='postgresql+psycopg://espe_app:app_local_test_password@127.0.0.1:55433/retiro_test' \
+  uv run --with-requirements requirements.txt uvicorn app.main:create_app --factory --host 127.0.0.1 --port 8000
+```
+
+### Autenticación
+
+- `POST /auth/login` con `{"usuario": "...", "password": "..."}` devuelve
+  `{usuario, rol, token, expires_in}` y fija cookie `sesion` (`HttpOnly`,
+  `SameSite=Lax`, `Secure` si `ESPE_COOKIE_SECURE=1`). Enviar luego
+  `Authorization: Bearer <token>` o la cookie.
+- `POST /auth/logout` revoca la sesión y limpia la cookie.
+- `GET /auth/me` devuelve `{id, rol}`.
+- Mientras `ESPE_ALLOW_DEMO_AUTH` no sea `0`, también se aceptan
+  `X-Demo-User`/`X-Demo-Role` si el usuario y rol existen en la base (útil para
+  pruebas manuales y Lazo). En producción debe deshabilitarse.
+- Usuarios de demo creados por `scripts/db/seed_demo.py`:
+  `estudiante1`, `estudiante2`, `director1`, `uar1`, `senescyt1` con la
+  contraseña de `ESPE_DEMO_PASSWORD`.
+
+### Operación y auditoría
+
+- Cada operación de escritura (`solicitud`, revisión curricular/UAR, depósito,
+  confirmación, cita, entrega, constancia, cupo, cierre, inicio de sesión) se
+  registra en `auditoria.eventos` dentro de la misma transacción de negocio.
+- `GET /cases/{id}` para `uar` devuelve `documents`, `history`, `recipient` y
+  `delivery_certificate`; para `estudiante` solo si es su expediente (ajeno =
+  `404`); `director` puede leer; `senescyt` nunca lee (`403`).
+- RBAC: estudiante solo su expediente; director solo revisión curricular; UAR
+  revisión UAR, carga de documentos no-resolución, confirmación, cupos, agenda,
+  entrega y constancia; SENESCYT solo depósito de `resolucion`.
+- Agenda: `POST /slots` y `POST /calendar/closures` usan el calendario/trigger
+  de C3 (07:00–16:00 local de la sede, feriados 2027 de respaldo, cierres);
+  `POST /cases/{id}/appointment` usa `reservar_cupo` (FOR UPDATE + motivo
+  obligatorio para reagendar); no se duplican reservas del mismo cupo.
 
 ## Alcance y límites
 
-La API usa memoria y reinicia sus datos al detenerse. Las cabeceras permiten suplantar roles y sirven exclusivamente para demostración local. No exponer esta aplicación a Internet. El depósito acepta contenido ficticio de texto y conserva solo metadatos y hash, no archivos reales. No implementa firmas digitales, revocación, autenticación real, PostgreSQL, almacenamiento de objetos ni notificaciones externas. La confirmación y entrega son simuladas.
+- Modo memoria: cabeceras demo sin autenticación real; datos efímeros.
+- Modo PostgreSQL: verificación criptográfica de resoluciones sigue siendo la
+  verificación demo de integridad (`expected_hash`); falta integrar el verificador
+  PKI/OCSP de Stiven antes de producción. El depósito conserva metadatos y hash,
+  no archivos binarios reales (no hay MinIO aún). La confirmación y el aviso son
+  simulados; no hay notificaciones externas.
+- No exponer el modo demo a Internet. Usar datos sintéticos y certificados de
+  prueba; nunca documentos reales ni contraseñas reales.
 
-## Integración
+## Pruebas
 
-Carlos puede reemplazar Store por persistencia transaccional y autorización real. Stiven debe sustituir demo_verify por verificación de firma, cadena y revocación confiables antes de permitir confirmación real. Saray puede consumir el contrato en /openapi.json. Lazo puede automatizar los recorridos de integración y mantener el diagrama en Network Notepad. Las reglas de carrera, feriados, protección de datos y controles de producción siguen pendientes de integración.
-
-
-## Agenda y retiro por familiar
-
-El backend aplica el horario de 07:00 a 16:00 en America/Guayaquil y rechaza fines de semana y feriados nacionales 2027 conocidos. UAR puede agregar feriados locales o cierres mediante POST /calendar/closures con day, site y reason. La reserva también verifica la disponibilidad en el servidor.
-
-El portal debe mostrar los dos mensajes de retiro al estudiante al tomar su turno. El backend no solicita datos del familiar durante la cita. UAR registra al entregar quién fue el receptor usando recipient en POST /cases/{case_id}/deliver. Valores válidos: estudiante o familiar.
-
-Si recipient es familiar, el estado cambia a PENDIENTE_CONSTANCIA_ENTREGA. UAR debe entonces cargar el documento por POST /cases/{case_id}/delivery-certificate. La carga registra hash y metadatos y cambia el estado a ENTREGADO. Este endpoint aún usa contenido de demostración en texto, no constituye una carga PDF institucional validada.
+- Sin `TEST_DATABASE_URL`: suite en memoria + unitarias → `19 passed, 33 skipped`.
+- Con PostgreSQL desechable (`TEST_DATABASE_URL`): `52 passed` (incluye
+  integración API+PostgreSQL con rol `espe_app`, login/logout, flujo completo,
+  RBAC, agenda, auditoría y respaldos).
+- Contrato OpenAPI regenerado en `openapi.json` (`0.3.0`, 14 paths).

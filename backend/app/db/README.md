@@ -1,10 +1,10 @@
-# Capa PostgreSQL, autorización, auditoría, agenda y respaldos — C1–C4 (Carlos)
+# Capa PostgreSQL, autorización, auditoría, agenda, respaldos e integración API — C1–C6 (Carlos)
 
 Esquema relacional, política RBAC, bitácora hash-encadenada, roles de mínimo
-privilegio, agenda/calendario versionado y respaldo cifrado con restauración
-verificada, alineados con el contrato vigente de `backend/app/main.py` y con
-`Documentos/planv1.0.0.md`. Todavía **no** sustituye al `Store` en memoria ni a
-las cabeceras demo de la API: esa integración corresponde a C6 (Alexander + Carlos).
+privilegio, agenda/calendario versionado, respaldo cifrado con restauración
+verificada e integración en la API (`create_app(database_url)` / `RETIRO_DB_URL`),
+alineados con el contrato de `backend/app/main.py` y `Documentos/planv1.0.0.md`.
+El backend en memoria se conserva como modo demo/pruebas sin PostgreSQL.
 
 ## Qué incluye
 
@@ -29,6 +29,10 @@ las cabeceras demo de la API: esa integración corresponde a C6 (Alexander + Car
 - `backend/app/db/backup.py` + `scripts/db/backup_restore.py`: respaldo cifrado
   AES-256-GCM (clave Scrypt), restauración con `pg_restore` y simulacro completo en
   base aislada con comparación por tabla y verificación de la cadena de auditoría.
+- `backend/app/pg_backend.py` + `backend/app/memory_backend.py`: dos backends del
+  mismo contrato; `create_app(database_url)` elige PostgreSQL y `create_app()` sin
+  URL usa memoria (o `RETIRO_DB_URL` si está definida).
+- `scripts/db/seed_demo.py`: usuarios sintéticos de demostración con Argon2id.
 - `backend/alembic/`: configuración y migraciones `0001_initial_schema`,
   `0002_sesiones` y `0003_calendario`.
 - `backend/tests/db/`, `backend/tests/identidad/`, `backend/tests/auditoria/`,
@@ -242,6 +246,40 @@ python scripts/db/backup_restore.py restore \
 están disponibles. En el simulacro, el resultado `ok` exige comparación exacta y
 cadena de auditoría válida en la base restaurada.
 
+## C6 — integración en la API
+
+- `create_app(database_url=None)` en `app/main.py`:
+  - sin URL (y sin `RETIRO_DB_URL`) → `MemoryBackend(store)` con las mismas rutas y
+    cabeceras demo originales (tests en memoria intactos);
+  - con URL → `PostgresBackend`, que persiste expedientes, revisiones, documentos,
+    entregas, cupos, citas, reagendamientos, sesiones y auditoría.
+- Autenticación: `POST /auth/login`, `POST /auth/logout`, `GET /auth/me`. Login
+  verifica Argon2id, crea sesión (token hash en BD), fija cookie `sesion`
+  (`HttpOnly`, `SameSite=Lax`, `Secure` según `ESPE_COOKIE_SECURE`) y devuelve
+  `{usuario, rol, token, expires_in}`. Se acepta cookie o `Authorization: Bearer`.
+  `X-Demo-User`/`X-Demo-Role` siguen válidos en PostgreSQL solo si el usuario y el
+  rol existen en BD y `ESPE_ALLOW_DEMO_AUTH != "0"`.
+- RBAC en servidor: `authz` para cada acción; estudiante ajeno a un expediente
+  recibe `404` uniforme; `senescyt` no lee expedientes; director no sube archivos;
+  UAR no deposita resoluciones.
+- Auditoría: cada operación de escritura llama a `append_event` en la misma
+  transacción (solicitud, revisión, depósito, confirmación, aviso simulado, cita,
+  entrega, constancia, cupo, cierre, inicio de sesión). El `history` que ve UAR se
+  deriva de `auditoria.eventos`.
+- Agenda: `/slots`, `/calendar/closures` y `/appointment` delegan en
+  `crear_cupo`/`listar_cupos_disponibles`/`reservar_cupo`; se conservan las
+  validaciones de 07:00–16:00, zona de sede, feriados/cierres, cupo único y
+  motivo obligatorio para reagendar.
+- Endpoints de entrega: `POST /cases/{id}/deliver` crea la fila única en
+  `expedientes.entregas`; si el receptor es `familiar` deja
+  `PENDIENTE_CONSTANCIA_ENTREGA` hasta que UAR suba la constancia por
+  `/delivery-certificate` (documento `constancia_entrega` + estado `ENTREGADO`).
+- Verificación criptográfica de resoluciones: sigue siendo la comprobación demo de
+  integridad (`expected_hash`); el adaptador PKI/OCSP de Stiven se conecta antes
+  de producción.
+- `scripts/db/seed_demo.py` crea `estudiante1`, `estudiante2`, `director1`,
+  `uar1`, `senescyt1` con `ESPE_DEMO_PASSWORD` para probar login manualmente.
+
 ## Cómo ejecutar migraciones y pruebas
 
 Base de datos desechable con Docker (puerto de ejemplo `55433`):
@@ -267,11 +305,11 @@ TEST_DATABASE_URL='postgresql+psycopg://retiro:retiro@127.0.0.1:55433/retiro_tes
   uv run --with-requirements requirements.txt pytest -q
 ```
 
-Pruebas C1–C4 (con base): `49 passed` (7 esquema, 5 autorización, 3 contraseñas,
+Pruebas C1–C6 (con base): `52 passed` (7 esquema, 5 autorización, 3 contraseñas,
 6 auditoría, 4 roles de BD, 2 sesiones, 9 agenda/calendario, 4 cifrado/comparación,
-2 simulacro de restauración, 7 API en memoria). Sin `TEST_DATABASE_URL`, las
-pruebas que requieren PostgreSQL se omiten y la suite de Alexander sigue
-funcionando: `19 passed, 30 skipped`.
+2 simulacro de restauración, 7 API en memoria y 3 integración API+PostgreSQL con
+rol `espe_app`). Sin `TEST_DATABASE_URL`, las pruebas que requieren PostgreSQL se
+omiten y la suite en memoria sigue funcionando: `19 passed, 33 skipped`.
 
 ## Decisiones y pendientes para C6 (integración)
 
@@ -279,13 +317,16 @@ funcionando: `19 passed, 30 skipped`.
   las incorporarán en la migración de integración (V3/C6).
 - **Lotes de nómina SNIESE / conciliación**: por ahora `nomina` se representa como
   documento; el lote y su conciliación se modelan cuando exista el endpoint.
-- **Autenticación HTTP real**: C2 deja la política de autorización, Argon2id,
-  sesiones hasheadas y roles de BD; falta integrar endpoints de login/logout,
-  cookies `HttpOnly`/`Secure`/`SameSite`, rate limit/MFA y reemplazar
-  `X-Demo-User`/`X-Demo-Role` en `main.py` durante C6.
-- **Integración de la API**: sustituir `Store` por repositorios SQLAlchemy,
-  llamar a `append_event` en la misma transacción de cada operación y mapear
-  `case.appointment` a la cita `ACTIVA`; los endpoints y estados no cambian.
+- **Endurecimiento de autenticación para producción**: C6 deja login/logout,
+  cookie/Bearer, Argon2id y sesiones revocables; faltan rate limit, MFA/TOTP,
+  rotación de sesión y deshabilitar `ESPE_ALLOW_DEMO_AUTH` en producción.
+- **Verificador criptográfico (Stiven)**: reemplazar la verificación demo de
+  `expected_hash` por firma PAdES + cadena + OCSP/CRL y estados de verificación
+  fallida/pendiente antes de confirmar; el campo `documentos.estado_verificacion`
+  y `detalle_verificacion` ya existen.
+- **Archivos reales / MinIO**: hoy los documentos guardan metadatos y hash del
+  contenido de texto; integrar almacenamiento privado de objetos y carga PDF en
+  la etapa de integración con el frontend/Docker (Lazo/Stiven).
 - **Calendario versionado en la API**: C3 deja las tablas y servicios listos;
   falta que `main.py` deje de usar su lista fija de feriados 2027 y consulte
   `es_dia_habil`/`listar_cupos_disponibles`/`reservar_cupo` en C6. El endpoint

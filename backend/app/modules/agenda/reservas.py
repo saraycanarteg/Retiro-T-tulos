@@ -162,6 +162,7 @@ def listar_cupos_disponibles(
         disponibles.append(
             {
                 "id": row["id"],
+                "site": row["sede_nombre"],
                 "sede_id": str(row["sede_id"]),
                 "inicia_en": row["inicia_en"],
                 "duracion_minutos": row["duracion_minutos"],
