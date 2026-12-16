@@ -82,6 +82,31 @@ def _assign_career_director(client, uar_headers, career: str, director_id: str):
     assert response.status_code == 200, response.text
 
 
+def test_emision_exige_perfil_con_firma(db_engine, pg_client):
+    users = _users(db_engine)
+    _, student = _login(pg_client, "est1")
+    _, director = _login(pg_client, "dir1")
+    _, uar = _login(pg_client, "uar1")
+    _, external = _login(pg_client, "sen1")
+    career = "Sistemas A4"
+    _assign_career_director(pg_client, uar, career, users["director"])
+    cid = pg_client.post("/cases", json={"career": career}, headers=student).json()["id"]
+    url = f"/cases/{cid}"
+    for stage, actor in (("curricular", director), ("uar", uar)):
+        response = pg_client.post(url + f"/review/{stage}", json={"approved": True}, headers=actor)
+        assert response.status_code == 200, response.text
+    content = "resolucion sintetica A4"
+    document = {"kind": "resolucion", "content": content,
+                "expected_hash": sha256(content.encode()).hexdigest()}
+    rejected = pg_client.post(url + "/documents", headers=external,
+                              json={**document, "profile": "sha256-v1"})
+    assert rejected.status_code == 422, rejected.text
+    assert pg_client.post(url + "/confirm", headers=uar).status_code == 409
+    accepted = pg_client.post(url + "/documents", headers=external, json=document)
+    assert accepted.status_code == 201, accepted.text
+    assert pg_client.post(url + "/confirm", headers=uar).status_code == 200
+
+
 def test_flujo_completo_por_api_con_rbac_sesiones_y_auditoria(db_engine, pg_client):
     client = pg_client
     users = _users(db_engine)

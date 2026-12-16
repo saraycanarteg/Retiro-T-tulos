@@ -23,6 +23,7 @@ from .modules.almacenamiento.storage import (
 )
 from .modules.cripto.profiles import CryptoProfile
 from .modules.cripto.verifier import SignatureBundle, verify_document_signature
+from .modules.criptografia.emision import verify_resolution
 from .modules.identidad.authz import ROLES, Actor
 
 ECUADOR = ZoneInfo("America/Guayaquil")
@@ -279,10 +280,8 @@ class MemoryBackend:
                         422,
                         "La resolución requiere firma criptográfica verificable bajo el perfil activo",
                     )
-                from .modules.criptografia.verificacion import verify_document
-
                 try:
-                    verification = verify_document(
+                    verification = verify_resolution(
                         content,
                         data.expected_hash,
                         profile=data.profile,
