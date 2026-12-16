@@ -90,6 +90,15 @@ ser su dueño (transferencia por el DBA).
   sin TLS, iniciar con `ESPE_COOKIE_SECURE=0` (Bearer sigue funcionando).
 - `POST /auth/logout` revoca la sesión y limpia la cookie con los mismos
   atributos. `GET /auth/me` devuelve `{id, rol}`.
+- **Rate limit y CSRF:** `/auth/login` limita intentos con ventana deslizante
+  (`ESPE_LOGIN_RATE_LIMIT=10`, `ESPE_LOGIN_RATE_WINDOW=60`, `429` + `Retry-After`
+  + evento `login_bloqueado_rate_limit`; usa `X-Forwarded-For` solo si
+  `ESPE_TRUSTED_PROXY=1`). Las mutaciones autenticadas únicamente por cookie
+  exigen doble envío CSRF (`X-CSRF-Token` == cookie `csrf_token`).
+- **Copia provisional y verificación de bitácora:** `GET /cases/{id}/provisional-copy`
+  devuelve metadatos con marca de agua (`Cache-Control: no-store`) antes de la
+  resolución y `410 Gone` después. `GET /audit/verify` (solo `uar`) ejecuta
+  `verify_audit_chain` sobre la bitácora encadenada.
 - **Las cabeceras demo están deshabilitadas por defecto en PostgreSQL.** Solo se
   aceptan si `ESPE_ALLOW_DEMO_AUTH=1` (o `create_app(..., allow_demo_auth=True)`)
   y el usuario/rol existen en la base; es un opt-in exclusivo de desarrollo.
@@ -112,12 +121,35 @@ ser su dueño (transferencia por el DBA).
   aviso, cita, entrega, entrega rechazada, constancia, cupo, cierre, sede,
   calendario, asignación de director, inicio de sesión) llama a `append_event`
   dentro de la misma transacción de negocio.
-- `GET /cases/{id}` para UAR devuelve `documents`, `history`, `recipient`,
-  `delivery_certificate` y `appointment` (activo o `null` tras la entrega).
+- `GET /cases` lista expedientes filtrados por rol (estudiante: solo propios;
+  director: solo carreras asignadas; UAR: todos con `student_username`; SENESCYT:
+  `403`). `GET /cases/{id}` para UAR devuelve `documents`, `history`, `recipient`,
+  `delivery_certificate`, `student_username` y `appointment` (activo o `null` tras
+  la entrega).
+- Para ejecutar el frontend (`frontend/`) contra un puerto distinto de `8000`:
+  `VITE_API_TARGET=http://127.0.0.1:8010 npm run dev`.
 - Rechazo de entrega: `POST /cases/{id}/deliver` con `identity_checked=false` o
   estado inválido registra `entrega_rechazada` con motivo (`reason` opcional) y
   responde `409`. La constancia debe ser un PDF básico (`file_name .pdf` y
-  contenido que empiece con `%PDF-`); el almacenamiento sigue siendo simulado.
+  contenido que empiece con `%PDF-`, en `content` o `content_base64`).
+
+### Verificación criptográfica ágil y almacenamiento (MinIO/S3)
+
+- **Perfiles criptográficos versionados:** `GET/POST /crypto-profiles`,
+  `POST /crypto-profiles/{profile_id}/activate` (aprobación dual obligatoria
+  `creado_por <> aprobado_por`, anti-downgrade y lectura histórica dual) y
+  `POST /crypto-profiles/{profile_id}/revoke`. Rechaza algoritmos obsoletos
+  (`MD5`, `SHA-1`, `RSA-1024`, etc.).
+- **Verificación automática:** al cargar documentos con `signature_bundle` (o
+  siempre que `ESPE_REQUIRE_PKI_VERIFICATION=1`), valida cadena X.509 contra el
+  ancla del perfil (`UREG` o `SENESCYT_MINEDEC`), firma digital (`ECDSA-P256`,
+  `ECDSA-P384`, `RSA-PSS >= 3072`, `Ed25519`) y revocación OCSP/CRL en modo
+  **fail-closed** (`PENDIENTE_REVOCACION` bloquea `/confirm`).
+- **Re-verificación histórica y descarga:** `GET /cases/{id}/documents/{doc_id}/verify`
+  y `GET /cases/{id}/documents/{doc_id}/download` (solo `uar`; valida SHA-256 al leer).
+- **Almacenamiento binario:** local por defecto (`ESPE_STORAGE_DIR`) o MinIO/S3
+  privado con firma `AWS4-HMAC-SHA256` al definir `ESPE_S3_ENDPOINT`,
+  `ESPE_S3_ACCESS_KEY`, `ESPE_S3_SECRET_KEY` y `ESPE_S3_BUCKET`.
 - `POST /cases/{id}/resubmit`: el estudiante reingresa un expediente `DETENIDO` a
   `SOLICITADO` (impedimento curricular) o `CURRICULO_APROBADO` (impedimento UAR)
   sin borrar revisiones ni historial.

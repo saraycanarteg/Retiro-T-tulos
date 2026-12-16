@@ -556,6 +556,46 @@ class Entrega(Base):
     )
 
 
+class PerfilCriptografico(Base):
+    __tablename__ = "perfiles_criptograficos"
+    __table_args__ = (
+        CheckConstraint("profile_id ~ '^[a-z0-9-]+$'", name="profile_id_valido"),
+        CheckConstraint(
+            _in("estado", ("draft", "active", "deprecated", "revoked")),
+            name="estado_valido",
+        ),
+        CheckConstraint(
+            "aprobado_por IS NULL OR creado_por IS NULL OR creado_por <> aprobado_por",
+            name="aprobacion_dual",
+        ),
+        Index(
+            "uq_perfil_cripto_activo",
+            "estado",
+            unique=True,
+            postgresql_where=text("estado = 'active'"),
+        ),
+        {"schema": "expedientes"},
+    )
+
+    profile_id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    version: Mapped[str] = mapped_column(String(32), nullable=False)
+    estado: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default=text("'draft'")
+    )
+    definicion: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    creado_por: Mapped[object | None] = mapped_column(
+        Uuid, ForeignKey("identidad.usuarios.id", ondelete="SET NULL")
+    )
+    aprobado_por: Mapped[object | None] = mapped_column(
+        Uuid, ForeignKey("identidad.usuarios.id", ondelete="SET NULL")
+    )
+    creado_en: Mapped[object] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+    activado_en: Mapped[object | None] = mapped_column(DateTime(timezone=True))
+    revocado_en: Mapped[object | None] = mapped_column(DateTime(timezone=True))
+
+
 class EventoAuditoria(Base):
     __tablename__ = "eventos"
     __table_args__ = (

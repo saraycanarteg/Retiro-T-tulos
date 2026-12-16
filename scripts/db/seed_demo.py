@@ -26,6 +26,7 @@ DEMO_USERS = (
     ("estudiante2", "estudiante"),
     ("director1", "director"),
     ("uar1", "uar"),
+    ("uar2", "uar"),
     ("senescyt1", "senescyt"),
 )
 
