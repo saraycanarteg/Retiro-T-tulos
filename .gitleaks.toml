@@ -1,0 +1,20 @@
+# Configuración Gitleaks: extiende las reglas por defecto y excluye únicamente
+# dos falsos positivos verificados en código de laboratorio y plantilla vacía.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Plantilla .env.example sin credenciales reales"
+paths = [
+  '''^\.env\.example$''',
+]
+
+[[allowlists]]
+description = "Nombre de curva estándar ec.SECP384R1 en laboratorio PKI sintético"
+condition = "AND"
+paths = [
+  '''^backend/app/modules/cripto/pki_lab\.py$''',
+]
+regexes = [
+  '''private_key\.curve,\s*ec\.SECP384R1''',
+]
