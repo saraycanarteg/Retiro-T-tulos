@@ -37,11 +37,10 @@ El job `policy-base` resuelve un único commit que ya pertenece a `main` y lo co
 | Evento | Commit base |
 |---|---|
 | `pull_request` | `pull_request.base.sha` |
-| `merge_group` | `merge_group.base_sha` |
 | `push` a `main` | `before` (el `main` anterior); si es un push inicial, `HEAD^` |
-| `push` a otra rama, `workflow_dispatch` | `git merge-base origin/main HEAD` |
+| `push` a otra rama, `merge_group`, `workflow_dispatch` | `git merge-base origin/main HEAD` |
 
-En un push a una rama de trabajo, `before` es un commit del propio autor. Por eso se usa el merge-base con `main`: así una ejecución por push no puede cargar políticas modificadas por el autor ni publicar un `DevSecOps gate` verde basado en ellas. El job comprueba además que el commit resuelto sea ancestro de `origin/main`.
+En una merge queue con varios PRs, `merge_group.base_sha` puede ser el commit temporal del grupo anterior, que todavía no está en `main`; por eso no se usa. En un push a una rama de trabajo, `before` es un commit del propio autor. Por eso se usa el merge-base con `main`: así una ejecución por push no puede cargar políticas modificadas por el autor ni publicar un `DevSecOps gate` verde basado en ellas. El job comprueba además que el commit resuelto sea ancestro de `origin/main`.
 
 ### Materialización
 

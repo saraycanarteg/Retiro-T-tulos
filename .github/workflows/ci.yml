@@ -30,6 +30,7 @@ jobs:
   policy-base:
     name: Resolver commit base de políticas
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
     outputs:
       sha: ${{ steps.resolve.outputs.sha }}
     steps:
@@ -43,16 +44,16 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           GIT_REF: ${{ github.ref }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}
         run: |
           set -euo pipefail
           # Solo commits que ya están en main pueden aportar políticas. En un
           # push a una rama de trabajo, "before" es un commit del propio autor,
-          # por eso se usa el merge-base con origin/main.
+          # y en una merge queue con varios PRs "merge_group.base_sha" puede ser
+          # el commit temporal del grupo anterior (aún no está en main). En
+          # ambos casos se usa el merge-base con origin/main.
           case "$EVENT_NAME" in
             pull_request) base="$PR_BASE_SHA" ;;
-            merge_group) base="$MERGE_GROUP_BASE_SHA" ;;
             push)
               if [[ "$GIT_REF" == "refs/heads/main" ]]; then
                 if [[ "$PUSH_BEFORE_SHA" =~ ^[0-9a-f]{40}$ && ! "$PUSH_BEFORE_SHA" =~ ^0+$ ]]; then
@@ -80,6 +81,7 @@ jobs:
   backend-unit:
     name: Backend unit tests y OpenAPI
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -109,6 +111,7 @@ jobs:
   backend-integration:
     name: Integración PostgreSQL 16 + S3 SigV4
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     services:
       postgres:
         image: public.ecr.aws/docker/library/postgres:16-alpine
@@ -184,6 +187,7 @@ jobs:
   frontend:
     name: Frontend TypeScript y build
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -203,6 +207,7 @@ jobs:
   devsecops-tests:
     name: Pruebas de scripts DevSecOps
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -216,6 +221,7 @@ jobs:
   sca:
     name: SCA Python y npm
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -255,6 +261,7 @@ jobs:
     name: SAST Semgrep Python y TypeScript
     needs: policy-base
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -307,6 +314,7 @@ jobs:
     name: Secret scanning Gitleaks
     needs: policy-base
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -359,6 +367,7 @@ jobs:
     name: Trivy configuración e imágenes Docker
     needs: policy-base
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -373,7 +382,9 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$POLICY_BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
-          mkdir -p "$RUNNER_TEMP/devsecops/reports"
+          # La caché de Trivy se comparte entre sus contenedores para descargar
+          # la base de datos una sola vez por ejecución (evita límites del registro).
+          mkdir -p "$RUNNER_TEMP/devsecops/reports" "$RUNNER_TEMP/trivy-cache"
           tool="$RUNNER_TEMP/prepare_trusted_policy.py"
           git show "${POLICY_BASE_SHA}:scripts/devsecops/prepare_trusted_policy.py" > "$tool"
           python "$tool" "$POLICY_BASE_SHA" "$RUNNER_TEMP/devsecops/trusted-policy"
@@ -384,6 +395,7 @@ jobs:
           docker run --rm \
             -v "$GITHUB_WORKSPACE:/repo:ro" \
             -v "$RUNNER_TEMP/devsecops/reports:/reports" \
+            -v "$RUNNER_TEMP/trivy-cache:/root/.cache/trivy" \
             aquasec/trivy@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 \
             config --config=/dev/null --ignorefile= --format json --severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL \
               --output /reports/trivy-config.raw.json /repo
@@ -399,12 +411,16 @@ jobs:
             exit 0
           fi
           for dockerfile in "${dockerfiles[@]}"; do
-            name="$(printf '%s' "$dockerfile" | tr '/ ' '--')"
+            # Una etiqueta Docker debe empezar por [A-Za-z0-9_] y solo admite
+            # [A-Za-z0-9_.-]: se quita "./" y se sustituye cualquier otro carácter.
+            relative="${dockerfile#./}"
+            name="df-$(printf '%s' "$relative" | tr -c 'A-Za-z0-9_.-' '-')"
             image="espe-ci:${name}-${GITHUB_SHA}"
             docker build --file "$dockerfile" --tag "$image" .
             docker save "$image" --output "$RUNNER_TEMP/devsecops/reports/${name}.tar"
             docker run --rm \
               -v "$RUNNER_TEMP/devsecops/reports:/reports" \
+              -v "$RUNNER_TEMP/trivy-cache:/root/.cache/trivy" \
               aquasec/trivy@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 \
               image --config=/dev/null --ignorefile= --secret-config= \
                 --input "/reports/${name}.tar" --scanners vuln,secret \
@@ -463,6 +479,7 @@ jobs:
       - secrets
       - container-security
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
       - name: Bloquear si un control requerido no terminó con éxito
         env:
