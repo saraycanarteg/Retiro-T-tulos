@@ -1,14 +1,16 @@
-# Configuración Gitleaks: extiende reglas por defecto y excluye plantilla vacía
-# y referencia al nombre de curva estándar ec.SECP384R1.
 [extend]
 useDefault = true
 
-[allowlist]
-description = "Plantilla vacía .env.example y nombre de curva ec.SECP384R1"
+[[allowlists]]
+description = "Reviewed PR #3 false positive: empty S3 secret-key placeholder in the example environment file."
+condition = "AND"
+paths = ['''(^|/)\.env\.example$''']
+regexTarget = "match"
+regexes = ['''S3_SECRET_KEY=[ \t]*\r?\n''']
+
+[[allowlists]]
+description = "Reviewed PR #3 false positive: private_key is a Python object; this line selects its public curve metadata, not key material."
+condition = "AND"
+paths = ['''(^|/)backend/app/modules/cripto/pki_lab\.py$''']
 regexTarget = "line"
-paths = [
-  '''^\.env\.example$''',
-]
-regexes = [
-  '''private_key\.curve,\s*ec\.SECP384R1''',
-]
+regexes = ['''private_key\.curve,\s*ec\.SECP384R1''']
