@@ -1,0 +1,110 @@
+import { type FormEvent, useId, useState } from 'react';
+import { Activity, ArrowDownToLine, CalendarDays, Check, Clock3, FileText, Plus, Search, ShieldCheck, X } from 'lucide-react';
+import { ApiError, type Call, errorMessage, pdfToBase64 } from './api';
+import { type CaseData, prettyDate, type Recipient, type Slot, stateName } from './domain';
+import { type Act, AppointmentCard, BookingForm, CaseTable, Metric, ReasonForm } from './shared';
+
+type Props = { page: string; cases: CaseData[]; slots: Slot[]; busy: boolean; act: Act; call: Call; setError: (message: string) => void; refreshSlots: () => Promise<void> };
+const deliveryStates = ['TURNO_AGENDADO', 'PENDIENTE_CONSTANCIA_ENTREGA'];
+
+export function UarView({ page, cases, slots, busy, act, call, setError, refreshSlots }: Props) {
+  const [search, setSearch] = useState('');
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [fetched, setFetched] = useState<CaseData | null>(null);
+  const selected = cases.find(c => c.id === selectedId) ?? (fetched?.id === selectedId ? fetched : null);
+  const select = (c: CaseData) => { setFetched(c); setSelectedId(c.id); };
+  // El listado trae como máximo 200 expedientes: se relee el seleccionado por si no está incluido.
+  const run = (c: CaseData, work: () => Promise<unknown>, success: string) => act(async () => { await work(); setFetched(await call<CaseData>(`/cases/${c.id}`)); }, success);
+  const detail = selected && <CaseDetail key={`${selected.id}-${selected.state}-${selected.appointment ?? ''}`} data={selected} slots={slots} busy={busy} call={call} run={run} onClose={() => setSelectedId(null)}/>;
+
+  if (page === 'Agenda') return <><PublishSlot busy={busy} act={act} call={call} refreshSlots={refreshSlots}/>
+    <section className="card summary-card"><div className="section-heading"><div><h2>Turnos disponibles</h2><p>Turnos publicados que ningún estudiante ha reservado.</p></div><button className="button button-outline" onClick={() => void refreshSlots()}><Activity size={16}/> Actualizar</button></div>{slots.length ? <div className="table-wrap"><table><thead><tr><th>Fecha y hora</th><th>Sede</th><th>Duración</th></tr></thead><tbody>{slots.map(s => <tr key={s.id}><td>{prettyDate(s.starts_at)}</td><td>{s.site}</td><td>{s.duration_minutes} min</td></tr>)}</tbody></table></div> : <div className="empty-inline">No hay turnos disponibles en este momento.</div>}</section></>;
+
+  if (page === 'Entregas') return <section className="card summary-card"><div className="section-heading"><div><h2>Entregas pendientes</h2><p>Verifica la identidad antes de confirmar cualquier entrega.</p></div></div><CaseTable cases={cases.filter(c => deliveryStates.includes(c.state))} onSelect={select}/>{selected && deliveryStates.includes(selected.state) && detail}</section>;
+
+  const query = search.trim().toLowerCase();
+  const filtered = cases.filter(c => `${c.id} ${c.career} ${c.student_username ?? ''}`.toLowerCase().includes(query));
+  const find = (event: FormEvent) => { event.preventDefault(); if (!search.trim()) return; if (filtered.length) { select(filtered[0]); return; } void call<CaseData>(`/cases/${encodeURIComponent(search.trim())}`).then(select).catch(error => setError(errorMessage(error, 'No se encontró el expediente.'))); };
+  return <><div className="metric-grid"><Metric icon={<FileText size={19}/>} label="Expedientes activos" value={String(cases.filter(c => c.state !== 'ENTREGADO').length)} tone="blue"/><Metric icon={<Clock3 size={19}/>} label="Pendientes de revisión" value={String(cases.filter(c => ['CURRICULO_APROBADO', 'PENDIENTE_CONFIRMACION_DEMO'].includes(c.state)).length)} tone="yellow"/><Metric icon={<CalendarDays size={19}/>} label="Turnos disponibles" value={String(slots.length)} tone="green"/></div>
+    <section className="card summary-card"><div className="section-heading"><div><h2>{page === 'Expedientes' ? 'Expedientes' : 'Trámites recientes'}</h2><p>Revisa el estado y gestiona cada trámite.</p></div><form className="search-box" role="search" onSubmit={find}><Search size={17}/><input value={search} onChange={e => setSearch(e.target.value)} aria-label="Buscar expedientes" placeholder="Expediente, estudiante o carrera"/></form></div><CaseTable cases={filtered} onSelect={select}/>{detail}</section>
+    <div className="uar-policy"><ShieldCheck size={17}/><span><strong>Acceso por rol activo.</strong> Las acciones disponibles dependen del estado del expediente. Verifica identidad y autorización antes de registrar una entrega.</span></div></>;
+}
+
+type Run = (c: CaseData, work: () => Promise<unknown>, success: string) => Promise<boolean>;
+function CaseDetail({ data, slots, busy, call, run, onClose }: { data: CaseData; slots: Slot[]; busy: boolean; call: Call; run: Run; onClose: () => void }) {
+  const [panel, setPanel] = useState<'correct' | 'reschedule' | null>(null);
+  const post = (action: string, body: unknown, success: string) => void run(data, () => call(`/cases/${data.id}/${action}`, body), success);
+  return <div className="uar-detail"><div className="uar-detail-heading"><div><span className="case-id">{data.id}</span><h3>{data.student_username ?? data.student ?? 'Expediente seleccionado'}</h3><p>{data.career} · {stateName(data.state)}</p></div><button className="icon-button" onClick={onClose} aria-label="Cerrar detalle"><X size={18}/></button></div>
+    <AppointmentCard data={data}/>
+    {data.state === 'DETENIDO' && <p className="detail-note">En espera del estudiante. Motivo: {data.reason}</p>}
+    {data.state === 'SOLICITADO' && <AssignDirector data={data} busy={busy} call={call} run={run}/>}
+    {data.state === 'CURRICULO_APROBADO' && (panel === 'correct'
+      ? <ReasonForm label="Corrección solicitada" submitLabel="Solicitar corrección" placeholder="Describe qué debe corregir el estudiante" busy={busy} onCancel={() => setPanel(null)} onSubmit={reason => post('review/uar', { approved: false, reason }, 'Se solicitó una corrección. El estudiante verá el motivo.')}/>
+      : <div className="uar-actions"><button className="button button-outline" disabled={busy} onClick={() => setPanel('correct')}>Solicitar corrección</button><button className="button button-primary" disabled={busy} onClick={() => post('review/uar', { approved: true, reason: '' }, 'Revisión aprobada.')}><Check size={16}/> Aprobar revisión</button></div>)}
+    {data.state === 'EN_LEGALIZACION' && <p className="detail-note">En espera de la resolución de SENESCYT.</p>}
+    {data.state === 'PENDIENTE_CONFIRMACION_DEMO' && <div className="uar-actions"><button className="button button-primary" disabled={busy} onClick={() => post('confirm', {}, 'El título se marcó como listo para retiro.')}><ShieldCheck size={16}/> Confirmar título listo</button></div>}
+    {data.state === 'LISTO_PARA_RETIRO' && <p className="detail-note">En espera de que el estudiante agende su retiro.</p>}
+    {data.state === 'TURNO_AGENDADO' && (panel === 'reschedule'
+      ? <><h4 className="subheading">Reagendar turno</h4><BookingForm slots={slots} current busy={busy} onSubmit={(slotId, reason) => post('appointment', { slot_id: slotId, reason }, 'Turno reagendado.')}/><button className="text-button" onClick={() => setPanel(null)}>Volver a la entrega</button></>
+      : <><DeliveryForm data={data} busy={busy} call={call} run={run}/><button className="text-button" onClick={() => setPanel('reschedule')}>Reagendar turno</button></>)}
+    {data.state === 'PENDIENTE_CONSTANCIA_ENTREGA' && <CertificateUpload data={data} busy={busy} call={call} run={run}/>}
+  </div>;
+}
+
+type PanelProps = { data: CaseData; busy: boolean; call: Call; run: Run };
+
+function AssignDirector({ data, busy, call, run }: PanelProps) {
+  const id = useId();
+  const [director, setDirector] = useState('');
+  return <form className="stack-form" onSubmit={e => { e.preventDefault(); void run(data, () => call(`/careers/${encodeURIComponent(data.career)}/director`, { director_id: director.trim() }, 'PUT'), `Director asignado a ${data.career}.`); }}>
+    <p className="detail-note">En espera de la revisión curricular. Si la carrera no tiene director, asígnalo aquí.</p>
+    <label className="field-label" htmlFor={id}>Identificador del director</label><div className="inline-field"><input id={id} className="form-control" value={director} onChange={e => setDirector(e.target.value)} placeholder="Lo ve el director al iniciar sesión" required/><button className="button button-outline" disabled={busy || !director.trim()}>Asignar a la carrera</button></div>
+  </form>;
+}
+
+function DeliveryForm({ data, busy, call, run }: PanelProps) {
+  const id = useId();
+  const [recipient, setRecipient] = useState<Recipient | null>(null);
+  const [identity, setIdentity] = useState(false);
+  const [authorization, setAuthorization] = useState(false);
+  const [rejecting, setRejecting] = useState(false);
+  const ready = recipient !== null && identity && (recipient === 'estudiante' || authorization);
+  const choose = (value: Recipient) => { setRecipient(value); setIdentity(false); setAuthorization(false); };
+  const deliver = (event: FormEvent) => { event.preventDefault(); if (ready) void run(data, () => call(`/cases/${data.id}/deliver`, { identity_checked: true, recipient }), recipient === 'familiar' ? 'Retiro registrado. Falta cargar la constancia de entrega.' : 'Entrega registrada correctamente.'); };
+  // La API audita el rechazo y responde 409 a propósito: aquí ese código confirma el registro.
+  const reject = async (reason: string) => {
+    const done = await run(data, () => call(`/cases/${data.id}/deliver`, { identity_checked: false, recipient, reason }).catch(error => { if (!(error instanceof ApiError && error.status === 409)) throw error; }), 'Entrega rechazada. El motivo quedó registrado.');
+    if (done) setRejecting(false);
+  };
+  if (rejecting) return <ReasonForm label="Motivo del rechazo" submitLabel="Registrar rechazo" placeholder="Ej. falta la autorización firmada" busy={busy} onCancel={() => setRejecting(false)} onSubmit={reason => void reject(reason)}/>;
+  return <form className="stack-form" onSubmit={deliver}>
+    <fieldset className="choice-group"><legend>¿Quién retira el título?</legend>
+      <label><input type="radio" name={`${id}-recipient`} checked={recipient === 'estudiante'} onChange={() => choose('estudiante')}/> Estudiante</label>
+      <label><input type="radio" name={`${id}-recipient`} checked={recipient === 'familiar'} onChange={() => choose('familiar')}/> Familiar</label></fieldset>
+    {recipient && <div className="choice-group checks">
+      <label><input type="checkbox" checked={identity} onChange={e => setIdentity(e.target.checked)}/> {recipient === 'estudiante' ? 'Cotejé la cédula original del estudiante.' : 'Cotejé la identidad del familiar.'}</label>
+      {recipient === 'familiar' && <label><input type="checkbox" checked={authorization} onChange={e => setAuthorization(e.target.checked)}/> Revisé la autorización firmada y las copias de las cédulas del estudiante y del familiar.</label>}
+    </div>}
+    {recipient && <div className="uar-actions"><button type="button" className="button button-outline" disabled={busy} onClick={() => setRejecting(true)}>No se puede entregar</button><button className="button button-primary" disabled={busy || !ready}><Check size={16}/> Registrar entrega</button></div>}
+  </form>;
+}
+
+function CertificateUpload({ data, busy, call, run }: PanelProps) {
+  const id = useId();
+  const [file, setFile] = useState<File | null>(null);
+  return <form className="upload-inline" onSubmit={e => { e.preventDefault(); if (file) void run(data, async () => call(`/cases/${data.id}/delivery-certificate`, { content_base64: await pdfToBase64(file), file_name: file.name, media_type: 'application/pdf' }), 'Constancia registrada y entrega completada.'); }}>
+    <label className="field-label" htmlFor={id}>Constancia de entrega en PDF</label><input id={id} type="file" accept="application/pdf,.pdf" onChange={e => setFile(e.target.files?.[0] ?? null)}/><button className="button button-primary" disabled={busy || !file}>Cargar constancia <ArrowDownToLine size={15}/></button>
+    <p className="upload-note">Acta o comprobante de entrega firmado, máximo 3 MB. No adjuntes copias de cédulas.</p>
+  </form>;
+}
+
+function PublishSlot({ busy, act, call, refreshSlots }: { busy: boolean; act: Act; call: Call; refreshSlots: () => Promise<void> }) {
+  const [day, setDay] = useState(''); const [time, setTime] = useState(''); const [site, setSite] = useState('');
+  const publish = async (event: FormEvent) => {
+    event.preventDefault();
+    const name = site.trim();
+    const done = await act(async () => { await call('/slots', { id: `${day}-${time}-${name.replaceAll(' ', '-')}`.slice(0, 80), site: name, starts_at: `${day}T${time}:00-05:00`, duration_minutes: 60 }); await refreshSlots(); }, 'Turno publicado para estudiantes.');
+    if (done) { setDay(''); setTime(''); }
+  };
+  return <section className="card summary-card"><div className="section-heading"><div><h2>Publicar un turno</h2><p>Solo se admiten días laborables, entre las 07:00 y las 16:00.</p></div></div><form className="slot-form" onSubmit={e => void publish(e)}><label>Fecha<input type="date" value={day} onChange={e => setDay(e.target.value)} required/></label><label>Hora<input type="time" min="07:00" max="15:00" value={time} onChange={e => setTime(e.target.value)} required/></label><label>Sede<input value={site} onChange={e => setSite(e.target.value)} placeholder="Ej. Sangolquí" maxLength={60} required/></label><button className="button button-primary" type="submit" disabled={busy || !day || !time || !site.trim()}><Plus size={16}/> Publicar turno</button></form></section>;
+}

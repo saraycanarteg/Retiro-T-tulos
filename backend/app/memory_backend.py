@@ -104,6 +104,17 @@ class MemoryBackend:
             raise HTTPException(403, "El acceso externo es solo de depósito")
         return case
 
+    @staticmethod
+    def _slot_view(slot: dict[str, Any] | None) -> dict[str, Any] | None:
+        if slot is None:
+            return None
+        return {
+            "id": slot["id"],
+            "site": slot["site"],
+            "starts_at": slot["starts_at"].astimezone(timezone.utc),
+            "duration_minutes": slot["duration_minutes"],
+        }
+
     def _view(self, case: Case, user: Actor) -> dict[str, Any]:
         result: dict[str, Any] = dict(
             id=case.id,
@@ -111,6 +122,7 @@ class MemoryBackend:
             state=case.state,
             reason=case.reason,
             appointment=case.appointment,
+            appointment_slot=self._slot_view(self.store.slots.get(case.appointment)),
         )
         if user.rol == "uar":
             result.update(
@@ -545,12 +557,7 @@ class MemoryBackend:
             raise HTTPException(403, "Acceso denegado")
         with self.store.lock:
             return [
-                {
-                    "id": s["id"],
-                    "site": s["site"],
-                    "starts_at": s["starts_at"].astimezone(timezone.utc),
-                    "duration_minutes": s["duration_minutes"],
-                }
+                self._slot_view(s)
                 for s in self.store.slots.values()
                 if s["case_id"] is None
                 and s["starts_at"] > datetime.now(timezone.utc)

@@ -396,6 +396,10 @@ def test_flujo_completo_por_api_con_rbac_sesiones_y_auditoria(db_engine, pg_clie
     )
     assert response.status_code == 200, response.text
     assert response.json()["appointment"] == "s2"
+    slot = response.json()["appointment_slot"]
+    assert slot["id"] == "s2" and slot["site"] and slot["starts_at"]
+    listed = client.get("/cases", headers=est1).json()
+    assert next(c for c in listed if c["id"] == cid)["appointment_slot"] == slot
     with db_engine.connect() as conn:
         assert conn.execute(
             text("SELECT count(*) FROM agenda.reagendamientos")
@@ -430,6 +434,7 @@ def test_flujo_completo_por_api_con_rbac_sesiones_y_auditoria(db_engine, pg_clie
     assert response.json()["state"] == "PENDIENTE_CONSTANCIA_ENTREGA"
     assert response.json()["recipient"] == "familiar"
     assert response.json()["appointment"] is None
+    assert response.json()["appointment_slot"] is None
     cert = {"content": PDF, "file_name": "constancia.pdf"}
     for bad_cert in (
         {"content": "no es pdf", "file_name": "constancia.pdf"},
