@@ -1,0 +1,40 @@
+%% Topología contrastada: main vs PR #3. No asigna IP a una VM.
+flowchart LR
+  subgraph MAIN["main · 39e6c29 · implementado en el checkout"]
+    U1["Usuario / navegador"] -->|HTTP localhost:5174| VITE["React + Vite\nfrontend/vite.config.ts"]
+    VITE -->|proxy HTTP 127.0.0.1:8000\n/api, quita prefijo| API1["FastAPI\n127.0.0.1:8000 según README\nAuth/RBAC · agenda · auditoría"]
+    API1 -->|PostgreSQL por RETIRO_DB_URL\n55433 es solo ejemplo README| DB1[("PostgreSQL\nmigraciones y datos")]
+    API1 --> HASH1["Hash de demostración\nexpected_hash; sin PKI real"]
+    API1 -.-> SIM1["SENESCYT: rol/depósito simulado\nSNIESE: sin servicio desplegado\nNotificaciones: sin relay externo"]
+    FILE1["Documentos: almacenamiento simulado"] -.-> API1
+  end
+
+  subgraph PR3["PR #3 · abierto · candidato no integrado"]
+    subgraph VM["Ubicación Windows invitada · propuesta; no existe en el host auditado"]
+      U2["Usuario / navegador dentro de invitado"] -->|HTTP · default loopback\n127.0.0.1:8080 → :8080| WEB["web · React + Nginx\nNginx escucha :8080"]
+      subgraph NET["Red bridge predeterminada de Docker Compose"]
+        WEB -->|HTTP backend:8000\nsolo red interna| API2["backend · FastAPI\nAuth/RBAC · API\nAuditoría · agenda\nPKI/OCSP de laboratorio"]
+    INIT["init · one-shot\nAlembic + roles + seed"] -->|PostgreSQL db:5432| DB2[("db · PostgreSQL 16\nvolumen pgdata")]
+        API2 -->|PostgreSQL db:5432| DB2
+        API2 -->|HTTP S3 SigV4\ns3:8333| S3[("s3 · SeaweedFS\ncompatible S3; no MinIO\nvolumen s3data")]
+    API2 -. "proceso interno; sin puerto aparte" .-> SIM2["SENESCYT: depósito write-only simulado\nSNIESE: futuro/adaptador, sin contenedor\nNotificaciones: sin proveedor externo"]
+      end
+      NOTE["Network Notepad\npendiente de instalación/verificación\nno es un servicio de red"]
+    end
+    WEB -.->|Loopback host default\nPUERTO_WEB=8080| D1["Publicado al host\n127.0.0.1:8080"]
+    DB2 -.->|Loopback host default\nPUERTO_DB=5439| D2["Publicado al host\n127.0.0.1:5439"]
+    S3 -.->|Loopback host default\nPUERTO_S3=9009| D3["Publicado al host\n127.0.0.1:9009"]
+  end
+
+  subgraph EXTERNAL["Zona externa · no conectada en esta arquitectura"]
+    INST["ESPE / UREG · SNIESE-MINEDEC\nSENESCYT/MINEDEC · CA/OCSP oficiales\ncorreo/SMS: endpoints y puertos pendientes"]
+  end
+
+  classDef existing fill:#e8f5e9,stroke:#2e7d32,stroke-width:2px,color:#173b1a;
+  classDef candidate fill:#fff3e0,stroke:#ef6c00,stroke-width:2px,color:#5d3300;
+  classDef simulated fill:#f3e5f5,stroke:#7b1fa2,stroke-dasharray:5 4,color:#3d1453;
+  classDef pending fill:#eceff1,stroke:#546e7a,stroke-dasharray:7 5,color:#263238;
+  class U1,VITE,API1,DB1,HASH1,FILE1 existing;
+  class U2,WEB,API2,INIT,DB2,S3,D1,D2,D3 candidate;
+  class SIM1,SIM2 simulated;
+  class NOTE,INST pending;
