@@ -5,6 +5,7 @@ type Role = 'estudiante' | 'uar';
 type CaseData = { id: string; career: string; state: string; reason?: string; appointment?: string; student?: string; recipient?: string };
 type Slot = { id: string; site: string; starts_at: string; duration_minutes: number };
 const API = '/api';
+const API_ROUTE_PATTERN = /^\/(?:slots|cases(?:\/[A-Za-z0-9_-]+(?:\/(?:appointment|review\/uar|confirm|deliver|delivery-certificate))?)?)$/;
 const DEMO_CASE: CaseData = { id: 'EXP-2026-0842', career: 'Ingeniería en Sistemas', state: 'EN_LEGALIZACION', reason: '' };
 const DEMO_ACCOUNTS: Record<string, { password: string; role: Role; user: string }> = {
   'estudiante.demo': { password: 'demo2026', role: 'estudiante', user: 'estudiante-demo' },
@@ -15,8 +16,11 @@ const steps = ['Solicitud recibida', 'Revisión curricular', 'Revisión UAR', 'L
 const prettyDate = (raw: string) => new Intl.DateTimeFormat('es-EC', { dateStyle: 'long', timeStyle: 'short', timeZone: 'America/Guayaquil' }).format(new Date(raw));
 
 async function api<T>(path: string, user: string, role: Role, options: RequestInit = {}): Promise<T> {
+  if (!API_ROUTE_PATTERN.test(path)) throw new Error('La ruta solicitada no está permitida.');
+  const endpoint = new URL(`${API}${path}`, window.location.origin);
+  if (endpoint.origin !== window.location.origin || !endpoint.pathname.startsWith(`${API}/`)) throw new Error('El destino de la solicitud no está permitido.');
   const accessToken = sessionStorage.getItem('portal-access-token');
-  const response = await fetch(`${API}${path}`, { ...options, headers: { 'Content-Type': 'application/json', 'X-Demo-User': user, 'X-Demo-Role': role, ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}), ...options.headers } });
+  const response = await fetch(endpoint, { ...options, headers: { 'Content-Type': 'application/json', 'X-Demo-User': user, 'X-Demo-Role': role, ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}), ...options.headers } });
   if (!response.ok) { const body = await response.json().catch(() => null); throw new Error(body?.detail ?? `No se pudo completar la solicitud (${response.status})`); }
   return response.status === 204 ? undefined as T : response.json();
 }
