@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 from fastapi import HTTPException, Request
 
 from .domain import Case, Store, demo_verify, uid
+from .modules.criptografia.emision import verify_resolution
 from .modules.identidad.authz import ROLES, Actor
 
 ECUADOR = ZoneInfo("America/Guayaquil")
@@ -167,10 +168,8 @@ class MemoryBackend:
             ):
                 raise HTTPException(409, "Documento duplicado")
             if data.kind == "resolucion":
-                from .modules.criptografia.verificacion import verify_document
-
                 try:
-                    verification = verify_document(
+                    verification = verify_resolution(
                         content,
                         data.expected_hash,
                         profile=data.profile,
@@ -184,7 +183,6 @@ class MemoryBackend:
                 doc["detalle_verificacion"] = verification.to_dict()
                 if not verification.valid:
                     doc["profile"] = data.profile
-                    case.documents.append(doc)
                     self.store.event(
                         case,
                         user.id,
@@ -197,6 +195,7 @@ class MemoryBackend:
                     )
                     if verification.status == "FALLIDA":
                         raise HTTPException(422, verification.reason)
+                    case.documents.append(doc)
                     self.store.event(
                         case,
                         user.id,

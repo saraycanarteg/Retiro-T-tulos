@@ -18,7 +18,7 @@ from fastapi import HTTPException, Request
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
-from .modules.criptografia.verificacion import verify_document
+from .modules.criptografia.emision import verify_resolution
 
 from .db.session import make_engine, make_session_factory
 from .modules.agenda.calendario import (
@@ -553,7 +553,7 @@ class PostgresBackend:
             verification = None
             if data.kind == "resolucion":
                 try:
-                    verification = verify_document(
+                    verification = verify_resolution(
                         content,
                         data.expected_hash,
                         profile=data.profile,
