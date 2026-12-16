@@ -139,10 +139,10 @@ ser su dueño (transferencia por el DBA).
 - No se valida elegibilidad CES de la carrera (`ces_estado` existe en BD pero la
   API crea carreras como `vigente`), no hay copia provisional con marca de agua,
   ni bóveda LOPDP.
-- Verificación criptográfica de resoluciones: sigue siendo la comprobación demo
-  de integridad (`expected_hash`); el verificador PKI/PAdES/OCSP de Stiven y el
-  almacenamiento privado real (MinIO) están pendientes. Los campos
-  `estado_verificacion`/`detalle_verificacion` ya existen.
+- Verificación criptográfica de resoluciones: el adaptador versionado de Stiven
+  separa hash, firma, emisor y certificado y conserva un resultado explícito.
+  La interoperabilidad PKI/PAdES/OCSP oficial con SENESCYT y el almacenamiento
+  privado real (MinIO) siguen sujetos a acuerdos institucionales.
 - Sin MFA/TOTP, rate limit, rotación de sesión ni CSRF explícito (solo
   `SameSite=Lax` + cookie `Secure`); el token también se devuelve en JSON para
   clientes Bearer. Producción debe deshabilitar cualquier auth demo y usar TLS.

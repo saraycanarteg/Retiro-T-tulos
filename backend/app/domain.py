@@ -43,6 +43,6 @@ class Store:
 
 
 def demo_verify(document, expected_hash):
-    """Solo compara integridad. La firma oficial requiere el adaptador de Stiven."""
-    return document["sha256"] == expected_hash
+    """Compatibilidad: delega integridad al adaptador criptográfico de Stiven."""
+    return document["sha256"] == expected_hash.lower()
 

@@ -167,8 +167,49 @@ class MemoryBackend:
             ):
                 raise HTTPException(409, "Documento duplicado")
             if data.kind == "resolucion":
-                if not demo_verify(doc, data.expected_hash):
-                    raise HTTPException(422, "Hash no coincide")
+                from .modules.criptografia.verificacion import verify_document
+
+                try:
+                    verification = verify_document(
+                        content,
+                        data.expected_hash,
+                        profile=data.profile,
+                        signature_status=data.signature_status,
+                        issuer=data.issuer,
+                        certificate_status=data.certificate_status,
+                    )
+                except ValueError as exc:
+                    raise HTTPException(422, str(exc)) from exc
+                doc["estado_verificacion"] = verification.status
+                doc["detalle_verificacion"] = verification.to_dict()
+                if not verification.valid:
+                    doc["profile"] = data.profile
+                    case.documents.append(doc)
+                    self.store.event(
+                        case,
+                        user.id,
+                        "verificacion_fallida",
+                        kind=data.kind,
+                        document_id=doc["id"],
+                        estado=verification.status,
+                        perfil=data.profile,
+                        razon=verification.reason,
+                    )
+                    if verification.status == "FALLIDA":
+                        raise HTTPException(422, verification.reason)
+                    self.store.event(
+                        case,
+                        user.id,
+                        "deposito",
+                        kind=data.kind,
+                        document_id=doc["id"],
+                    )
+                    return {
+                        "document": doc,
+                        "state": case.state,
+                        "verification": verification.to_dict(),
+                        "demo": True,
+                    }
             case.documents.append(doc)
             if data.kind == "resolucion":
                 case.state = "PENDIENTE_CONFIRMACION_DEMO"
@@ -183,6 +224,15 @@ class MemoryBackend:
             case = self._find(case_id, user)
             if case.state != "PENDIENTE_CONFIRMACION_DEMO":
                 raise HTTPException(409, "Falta verificación de prueba")
+            resolutions = [
+                doc for doc in case.documents
+                if doc["kind"] == "resolucion"
+            ]
+            if not resolutions or resolutions[-1].get("estado_verificacion") != "VALIDA":
+                raise HTTPException(
+                    409,
+                    "La verificación no es válida; se bloquea el aviso",
+                )
             case.state = "LISTO_PARA_RETIRO"
             self.store.event(case, user.id, "confirmacion_demo")
             self.store.event(case, "sistema", "aviso_simulado", canal="simulado")

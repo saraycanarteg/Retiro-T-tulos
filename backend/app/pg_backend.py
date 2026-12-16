@@ -8,6 +8,7 @@ dentro de la misma transacción.
 from __future__ import annotations
 
 import os
+import json
 from datetime import datetime, timezone
 from hashlib import sha256
 from typing import Any
@@ -17,6 +18,7 @@ from fastapi import HTTPException, Request
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+from .modules.criptografia.verificacion import verify_document
 
 from .db.session import make_engine, make_session_factory
 from .modules.agenda.calendario import (
@@ -548,8 +550,21 @@ class PostgresBackend:
             if row["estado"] != "EN_LEGALIZACION":
                 raise HTTPException(409, "Estado no habilitado")
             cid = str(row["id"])
-            if data.kind == "resolucion" and digest != data.expected_hash:
-                raise HTTPException(422, "Hash no coincide")
+            verification = None
+            if data.kind == "resolucion":
+                try:
+                    verification = verify_document(
+                        content,
+                        data.expected_hash,
+                        profile=data.profile,
+                        signature_status=data.signature_status,
+                        issuer=data.issuer,
+                        certificate_status=data.certificate_status,
+                    )
+                except ValueError as exc:
+                    raise HTTPException(422, str(exc)) from exc
+                if verification.status == "FALLIDA":
+                    raise HTTPException(422, verification.reason)
             duplicate = session.execute(
                 text(
                     "SELECT 1 FROM expedientes.documentos "
@@ -571,8 +586,9 @@ class PostgresBackend:
                 text(
                     "INSERT INTO expedientes.documentos "
                     "(expediente_id, tipo, version, sha256, emisor_rol, emisor_id, "
-                    " estado_verificacion) "
-                    "VALUES (CAST(:e AS uuid), :t, :v, :h, :rol, :actor, :estado) "
+                    " estado_verificacion, detalle_verificacion) "
+                    "VALUES (CAST(:e AS uuid), :t, :v, :h, :rol, :actor, :estado, "
+                    " CAST(:detalle AS jsonb)) "
                     "RETURNING id"
                 ),
                 {
@@ -582,12 +598,25 @@ class PostgresBackend:
                     "h": digest,
                     "rol": actor.rol,
                     "actor": uid,
-                    "estado": "VALIDA" if data.kind == "resolucion" else "NO_APLICA",
+                    "estado": (
+                        verification.status
+                        if data.kind == "resolucion" and verification is not None
+                        else "NO_APLICA"
+                    ),
+                    "detalle": (
+                        json.dumps(verification.to_dict())
+                        if data.kind == "resolucion" and verification is not None
+                        else '{"proceso":"no_aplica"}'
+                    ),
                 },
             ).scalar_one()
             new_state = (
                 "PENDIENTE_CONFIRMACION_DEMO"
-                if data.kind == "resolucion"
+                if (
+                    data.kind == "resolucion"
+                    and verification is not None
+                    and verification.valid
+                )
                 else row["estado"]
             )
             if data.kind == "resolucion":
@@ -622,6 +651,19 @@ class PostgresBackend:
             if row["estado"] != "PENDIENTE_CONFIRMACION_DEMO":
                 raise HTTPException(409, "Falta verificación de prueba")
             cid = str(row["id"])
+            resolution = session.execute(
+                text(
+                    "SELECT estado_verificacion FROM expedientes.documentos "
+                    "WHERE expediente_id = CAST(:e AS uuid) AND tipo = 'resolucion' "
+                    "ORDER BY version DESC LIMIT 1"
+                ),
+                {"e": cid},
+            ).first()
+            if resolution is None or resolution[0] != "VALIDA":
+                raise HTTPException(
+                    409,
+                    "La verificación no es válida; se bloquea el aviso",
+                )
             session.execute(
                 text(
                     "UPDATE expedientes.expedientes "

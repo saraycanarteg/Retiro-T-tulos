@@ -16,6 +16,11 @@ from pydantic import AliasChoices, BaseModel, Field, field_validator, model_vali
 
 from .domain import Store
 from .memory_backend import MemoryBackend
+from .modules.criptografia.verificacion import (
+    ALLOWED_PROFILES,
+    PROFILES,
+    verify_document,
+)
 from .modules.identidad.authz import Actor
 from .pg_backend import COOKIE_NAME, PostgresBackend
 
@@ -52,6 +57,10 @@ class Upload(BaseModel):
     kind: Literal["certificado", "libro", "acta", "nomina", "resolucion"]
     content: str = Field(min_length=1, max_length=1000000)
     expected_hash: str = Field(default="", max_length=64)
+    profile: str = Field(default="demo-pades-v1", max_length=64)
+    signature_status: Literal["VALIDA", "FALLIDA", "PENDIENTE", "PENDIENTE_REVOCACION"] = "VALIDA"
+    issuer: str = Field(default="SENESCYT_TEST", max_length=180)
+    certificate_status: Literal["VALIDA", "FALLIDA", "REVOCADO", "EXPIRADO", "PENDIENTE", "PENDIENTE_REVOCACION"] = "VALIDA"
 
 
 class Slot(BaseModel):
@@ -161,6 +170,15 @@ class LoginRequest(BaseModel):
     @classmethod
     def usuario_no_vacio(cls, value: str) -> str:
         return _required_text(value, "usuario")
+
+
+class CryptoVerifyRequest(BaseModel):
+    content: str = Field(min_length=1, max_length=1000000)
+    expected_hash: str = Field(min_length=64, max_length=64)
+    profile: str = Field(default="sha256-v1", max_length=64)
+    signature_status: Literal["VALIDA", "FALLIDA", "PENDIENTE", "PENDIENTE_REVOCACION"] = "PENDIENTE"
+    issuer: str = Field(default="UNKNOWN", max_length=180)
+    certificate_status: Literal["VALIDA", "FALLIDA", "REVOCADO", "EXPIRADO", "PENDIENTE", "PENDIENTE_REVOCACION"] = "PENDIENTE"
 
 
 class SiteConfig(BaseModel):
@@ -302,6 +320,36 @@ def create_app(
     @application.get("/health")
     def health():
         return backend.health()
+
+    @application.get("/crypto/profiles")
+    def crypto_profiles(user: Current):
+        return {
+            "allowed": list(ALLOWED_PROFILES),
+            "profiles": [
+                {
+                    "name": profile.name,
+                    "algorithm": profile.algorithm,
+                    "requires_signature": profile.requires_signature,
+                    "allowed_issuers": list(profile.allowed_issuers),
+                }
+                for profile in PROFILES.values()
+            ],
+        }
+
+    @application.post("/crypto/verify")
+    def crypto_verify(data: CryptoVerifyRequest, user: Current):
+        try:
+            result = verify_document(
+                data.content.encode("utf-8"),
+                data.expected_hash,
+                profile=data.profile,
+                signature_status=data.signature_status,
+                issuer=data.issuer,
+                certificate_status=data.certificate_status,
+            )
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        return result.to_dict()
 
     @application.post("/auth/login")
     def login(data: LoginRequest, response: Response):
