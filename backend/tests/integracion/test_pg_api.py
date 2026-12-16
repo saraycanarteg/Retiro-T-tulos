@@ -835,3 +835,50 @@ def test_multiple_roles_deterministic_and_cross_column_login(db_engine, pg_clien
         ).json()["usuario"]
         == "correo@example.com"
     )
+
+
+def test_list_cases_enforces_role_isolation_in_postgres(db_engine, pg_client):
+    client = pg_client
+    _seed_user(db_engine, "list_est1", "estudiante")
+    _seed_user(db_engine, "list_est2", "estudiante")
+    dir1_id = _seed_user(db_engine, "list_dir1", "director")
+    _seed_user(db_engine, "list_dir2", "director")
+    _seed_user(db_engine, "list_uar", "uar")
+    _seed_user(db_engine, "list_sen", "senescyt")
+
+    _, est1 = _login(client, "list_est1")
+    _, est2 = _login(client, "list_est2")
+    _, dir1 = _login(client, "list_dir1")
+    _, dir2 = _login(client, "list_dir2")
+    _, uar = _login(client, "list_uar")
+    _, sen = _login(client, "list_sen")
+
+    c1 = client.post("/cases", json={"career": "Ingeniería en Software"}, headers=est1).json()["id"]
+    c2 = client.post("/cases", json={"career": "Ingeniería Civil"}, headers=est2).json()["id"]
+    assert client.put(
+        "/careers/Ingenier%C3%ADa%20en%20Software/director",
+        json={"director_id": dir1_id},
+        headers=uar,
+    ).status_code == 200
+
+    r_est1 = client.get("/cases", headers=est1)
+    assert r_est1.status_code == 200
+    assert [item["id"] for item in r_est1.json()] == [c1]
+    assert "student_username" not in r_est1.json()[0]
+
+    r_dir1 = client.get("/cases", headers=dir1)
+    assert r_dir1.status_code == 200
+    assert [item["id"] for item in r_dir1.json()] == [c1]
+
+    r_dir2 = client.get("/cases", headers=dir2)
+    assert r_dir2.status_code == 200
+    assert r_dir2.json() == []
+
+    r_uar = client.get("/cases", headers=uar)
+    assert r_uar.status_code == 200
+    by_id = {item["id"]: item for item in r_uar.json()}
+    assert {c1, c2}.issubset(by_id)
+    assert by_id[c1]["student_username"] == "list_est1"
+    assert by_id[c2]["student_username"] == "list_est2"
+
+    assert client.get("/cases", headers=sen).status_code == 403

@@ -91,6 +91,7 @@ class MemoryBackend:
         if user.rol == "uar":
             result.update(
                 student=case.student,
+                student_username=case.student,
                 documents=case.documents,
                 history=case.history,
                 recipient=case.recipient,
@@ -106,6 +107,21 @@ class MemoryBackend:
             self.store.cases[case.id] = case
             self.store.event(case, user.id, "solicitud", carrera=data.career)
             return self._view(case, user)
+
+    def list_cases(self, user: Actor) -> list[dict[str, Any]]:
+        if user.rol == "senescyt":
+            raise HTTPException(403, "El acceso externo es solo de depósito")
+        with self.store.lock:
+            cases = list(self.store.cases.values())
+            if user.rol == "estudiante":
+                cases = [c for c in cases if c.student == user.id]
+            elif user.rol == "director":
+                cases = [
+                    c
+                    for c in cases
+                    if self.career_directors.get(c.career) in (None, user.id)
+                ]
+            return [self._view(c, user) for c in reversed(cases)]
 
     def get_case(self, user: Actor, case_id: str) -> dict[str, Any]:
         with self.store.lock:

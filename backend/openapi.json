@@ -3,7 +3,7 @@
   "info": {
     "title": "Títulos ESPE — prototipo",
     "description": "API de emisión y retiro de títulos. Con database_url/RETIRO_DB_URL usa PostgreSQL, sesiones, RBAC, auditoría y agenda; create_app(demo=True) o ESPE_DEMO_MODE=1 habilita el modo memoria sin autenticación real.",
-    "version": "0.4.1"
+    "version": "0.4.2"
   },
   "paths": {
     "/health": {
@@ -91,6 +91,20 @@
       }
     },
     "/cases": {
+      "get": {
+        "summary": "List Cases",
+        "operationId": "list_cases_cases_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      },
       "post": {
         "summary": "Create",
         "operationId": "create_cases_post",

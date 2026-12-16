@@ -126,3 +126,18 @@ def test_family_delivery_requires_uar_certificate_upload(client):
     assert uploaded.status_code == 201
     assert uploaded.json()["state"] == "ENTREGADO"
 
+
+def test_list_cases_respects_role_scope(client):
+    c1 = client.post("/cases", json={"career": "Software"}, headers=headers("estudiante", "est-a")).json()["id"]
+    c2 = client.post("/cases", json={"career": "Civil"}, headers=headers("estudiante", "est-b")).json()["id"]
+
+    est_a_list = client.get("/cases", headers=headers("estudiante", "est-a"))
+    assert est_a_list.status_code == 200
+    assert [c["id"] for c in est_a_list.json()] == [c1]
+
+    uar_list = client.get("/cases", headers=headers("uar"))
+    assert uar_list.status_code == 200
+    assert {c["id"] for c in uar_list.json()} == {c1, c2}
+    assert all("student_username" in c for c in uar_list.json())
+
+    assert client.get("/cases", headers=headers("senescyt")).status_code == 403

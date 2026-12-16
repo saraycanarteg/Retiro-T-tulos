@@ -285,7 +285,7 @@ def create_app(
     )
     application = FastAPI(
         title="Títulos ESPE — prototipo",
-        version="0.4.1",
+        version="0.4.2",
         description=(
             "API de emisión y retiro de títulos. Con database_url/RETIRO_DB_URL usa "
             "PostgreSQL, sesiones, RBAC, auditoría y agenda; create_app(demo=True) "
@@ -336,6 +336,10 @@ def create_app(
     @application.post("/cases", status_code=201)
     def create(data: Request, user: Current):
         return backend.create_case(user, data)
+
+    @application.get("/cases")
+    def list_cases(user: Current):
+        return backend.list_cases(user)
 
     @application.get("/cases/{case_id}")
     def get_case(case_id: str, user: Current):

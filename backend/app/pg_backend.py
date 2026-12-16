@@ -260,9 +260,12 @@ class PostgresBackend:
         row = session.execute(
             text(
                 "SELECT e.id, e.estudiante_id, e.carrera_id, e.estado, e.motivo, "
-                "       e.version, c.nombre AS career, c.director_id AS career_director_id "
+                "       e.version, e.creado_en, e.actualizado_en, "
+                "       c.nombre AS career, c.director_id AS career_director_id, "
+                "       u.usuario AS student_username "
                 "FROM expedientes.expedientes AS e "
                 "JOIN expedientes.carreras AS c ON c.id = e.carrera_id "
+                "JOIN identidad.usuarios AS u ON u.id = e.estudiante_id "
                 "WHERE e.id = CAST(:id AS uuid)" + suffix
             ),
             {"id": cid},
@@ -373,11 +376,14 @@ class PostgresBackend:
             "state": row["estado"],
             "reason": row["motivo"] or "",
             "appointment": self._active_appointment(session, cid),
+            "created_at": row["creado_en"].isoformat() if row["creado_en"] else None,
+            "updated_at": row["actualizado_en"].isoformat() if row["actualizado_en"] else None,
         }
         if actor_role == "uar":
             recipient, certificate = self._delivery_info(session, cid)
             result.update(
                 student=str(row["estudiante_id"]),
+                student_username=row["student_username"],
                 documents=self._documents(session, cid),
                 history=self._history(session, cid),
                 recipient=recipient,
@@ -419,6 +425,63 @@ class PostgresBackend:
             session.commit()
             row = self._load_case(session, case_id)
             return self._case_view(session, row, actor.rol)
+
+    def list_cases(self, actor: Actor) -> list[dict[str, Any]]:
+        try:
+            autorizar(
+                actor,
+                Accion.VER_EXPEDIENTE,
+                es_propietario=(actor.rol == "estudiante"),
+            )
+        except PermisoDenegado as exc:
+            raise HTTPException(403, "Rol no autorizado") from exc
+        where = ""
+        params: dict[str, Any] = {}
+        if actor.rol == "estudiante":
+            where = "WHERE e.estudiante_id = CAST(:uid AS uuid)"
+            params["uid"] = self._actor_uuid(actor)
+        elif actor.rol == "director":
+            where = "WHERE c.director_id = CAST(:uid AS uuid)"
+            params["uid"] = self._actor_uuid(actor)
+        with self.Session() as session:
+            rows = session.execute(
+                text(
+                    "SELECT e.id, e.estudiante_id, e.estado, e.motivo, "
+                    "       e.creado_en, e.actualizado_en, "
+                    "       c.nombre AS career, u.usuario AS student_username, "
+                    "       ci.cupo_id AS appointment, en.receptor AS recipient "
+                    "FROM expedientes.expedientes AS e "
+                    "JOIN expedientes.carreras AS c ON c.id = e.carrera_id "
+                    "JOIN identidad.usuarios AS u ON u.id = e.estudiante_id "
+                    "LEFT JOIN agenda.citas AS ci "
+                    "       ON ci.expediente_id = e.id AND ci.estado = 'ACTIVA' "
+                    "LEFT JOIN expedientes.entregas AS en "
+                    "       ON en.expediente_id = e.id "
+                    f"{where} "
+                    "ORDER BY e.creado_en DESC, e.id DESC "
+                    "LIMIT 200"
+                ),
+                params,
+            ).mappings().all()
+            items: list[dict[str, Any]] = []
+            for r in rows:
+                item: dict[str, Any] = {
+                    "id": str(r["id"]),
+                    "career": r["career"],
+                    "state": r["estado"],
+                    "reason": r["motivo"] or "",
+                    "appointment": str(r["appointment"]) if r["appointment"] is not None else None,
+                    "created_at": r["creado_en"].isoformat() if r["creado_en"] else None,
+                    "updated_at": r["actualizado_en"].isoformat() if r["actualizado_en"] else None,
+                }
+                if actor.rol == "uar":
+                    item.update(
+                        student=str(r["estudiante_id"]),
+                        student_username=r["student_username"],
+                        recipient=r["recipient"],
+                    )
+                items.append(item)
+            return items
 
     def get_case(self, actor: Actor, case_id: str) -> dict[str, Any]:
         if actor.rol == "senescyt":

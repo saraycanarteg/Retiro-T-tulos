@@ -112,8 +112,13 @@ ser su dueño (transferencia por el DBA).
   aviso, cita, entrega, entrega rechazada, constancia, cupo, cierre, sede,
   calendario, asignación de director, inicio de sesión) llama a `append_event`
   dentro de la misma transacción de negocio.
-- `GET /cases/{id}` para UAR devuelve `documents`, `history`, `recipient`,
-  `delivery_certificate` y `appointment` (activo o `null` tras la entrega).
+- `GET /cases` lista expedientes filtrados por rol (estudiante: solo propios;
+  director: solo carreras asignadas; UAR: todos con `student_username`; SENESCYT:
+  `403`). `GET /cases/{id}` para UAR devuelve `documents`, `history`, `recipient`,
+  `delivery_certificate`, `student_username` y `appointment` (activo o `null` tras
+  la entrega).
+- Para ejecutar el frontend (`frontend/`) contra un puerto distinto de `8000`:
+  `VITE_API_TARGET=http://127.0.0.1:8010 npm run dev`.
 - Rechazo de entrega: `POST /cases/{id}/deliver` con `identity_checked=false` o
   estado inválido registra `entrega_rechazada` con motivo (`reason` opcional) y
   responde `409`. La constancia debe ser un PDF básico (`file_name .pdf` y
