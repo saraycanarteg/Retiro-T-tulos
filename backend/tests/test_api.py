@@ -6,12 +6,14 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app, store
+from app.memory_backend import NATIONAL_HOLIDAYS_2027
 
 
 @pytest.fixture
 def client():
     store.cases.clear()
     store.slots.clear()
+    store.closures.clear()
     with TestClient(app) as c:
         yield c
 
@@ -57,7 +59,7 @@ def test_hash_and_external_access(client):
 def test_booking_and_delivery(client):
     url = ready(client)
     local_day = datetime.now(ZoneInfo("America/Guayaquil")).date() + timedelta(days=1)
-    while local_day.weekday() >= 5:
+    while local_day.weekday() >= 5 or local_day in NATIONAL_HOLIDAYS_2027:
         local_day += timedelta(days=1)
     future = datetime.combine(local_day, time(10, 0), ZoneInfo("America/Guayaquil")).isoformat()
     for slot in ("s1", "s2"):
@@ -88,6 +90,8 @@ def test_schedule_rejects_out_of_hours_weekends_and_national_holidays(client):
 def test_local_closure_blocks_slot(client):
     uar = headers("uar")
     closed_day = date.today() + timedelta(days=1)
+    while closed_day.weekday() >= 5 or closed_day in NATIONAL_HOLIDAYS_2027:
+        closed_day += timedelta(days=1)
     assert client.post("/calendar/closures", json={
         "day": closed_day.isoformat(), "site": "UAR", "reason": "Feriado local"
     }, headers=uar).status_code == 201
@@ -103,7 +107,7 @@ def test_family_delivery_requires_uar_certificate_upload(client):
     starts_at = datetime.now(ZoneInfo("America/Guayaquil")).replace(
         hour=10, minute=0, second=0, microsecond=0
     ) + timedelta(days=2)
-    while starts_at.weekday() >= 5:
+    while starts_at.weekday() >= 5 or starts_at.date() in NATIONAL_HOLIDAYS_2027:
         starts_at += timedelta(days=1)
     assert client.post("/slots", json={
         "id": "family", "site": "UAR", "starts_at": starts_at.isoformat()
@@ -115,7 +119,7 @@ def test_family_delivery_requires_uar_certificate_upload(client):
     }, headers=headers("uar"))
     assert delivery.status_code == 200
     assert delivery.json()["state"] == "PENDIENTE_CONSTANCIA_ENTREGA"
-    cert = {"content": "constancia ficticia", "file_name": "constancia.pdf"}
+    cert = {"content": "%PDF-1.4\nconstancia ficticia", "file_name": "constancia.pdf"}
     denied = client.post(url + "/delivery-certificate", json=cert, headers=headers("estudiante"))
     assert denied.status_code == 403
     uploaded = client.post(url + "/delivery-certificate", json=cert, headers=headers("uar"))

@@ -22,6 +22,7 @@ class Case:
     appointment: str | None = None
     recipient: str | None = None
     delivery_certificate: dict | None = None
+    detained_stage: str | None = None
     history: list = field(default_factory=list)
 
 
