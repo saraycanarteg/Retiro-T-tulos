@@ -7,7 +7,6 @@ import json
 import os
 import re
 import sys
-import tempfile
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -21,29 +20,13 @@ SKIPPED_MISCONFIG_STATUSES = {"PASS", "NOT_APPLICABLE"}
 SHA256_PATTERN = re.compile(r"[0-9a-f]{64}")
 CONTAINER_PREFIX = "/repo/"
 
+# Load the shared trusted helper from this script's own directory (the
+# materialized trust bundle), also when Python runs in isolated mode (-I).
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
 
-class ValidationError(ValueError):
-    """Input cannot be safely evaluated under the repository policy."""
-
-
-def allowed_roots(repository_root: Path) -> tuple[str, ...]:
-    """Directories from which report, baseline and output files may be used."""
-    roots = [str(repository_root), tempfile.gettempdir()]
-    runner_temp = os.environ.get("RUNNER_TEMP")
-    if runner_temp:
-        roots.append(runner_temp)
-    return tuple(os.path.normcase(os.path.realpath(root)) for root in roots)
-
-
-def confine_path(candidate: str, roots: tuple[str, ...], suffix: str | None = None) -> str:
-    """Return the canonical path if, after resolving symlinks and '..', it stays inside a root."""
-    resolved = os.path.normcase(os.path.realpath(candidate))
-    for root in roots:
-        if resolved.startswith(root.rstrip(os.sep) + os.sep):
-            if suffix and not resolved.endswith(suffix):
-                raise ValidationError(f"expected a {suffix} file: {candidate}")
-            return resolved
-    raise ValidationError(f"path is outside the allowed directories: {candidate}")
+from safe_paths import ValidationError, allowed_roots, confine_json, confine_to_repository  # noqa: E402
 
 
 def _strict_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -141,9 +124,8 @@ class _Evaluation:
         normalized_target = target.replace("\\", "/")
         if normalized_target.startswith(CONTAINER_PREFIX):
             normalized_target = normalized_target.removeprefix(CONTAINER_PREFIX)
-        root = os.path.normcase(os.path.realpath(self.root))
         try:
-            source = confine_path(os.path.join(root, normalized_target), (root,))
+            source = confine_to_repository(self.root, normalized_target)
         except ValidationError as exc:
             raise ValidationError(f"Trivy target escapes repository: {target}") from exc
         if not os.path.isfile(source):
@@ -226,7 +208,7 @@ def _trusted_baseline_path(baseline_path: Path, root: Path, roots: tuple[str, ..
     try:
         baseline_path.resolve().relative_to(root)
     except ValueError:
-        return confine_path(str(baseline_path), roots, ".json")
+        return confine_json(baseline_path, roots)
     raise ValidationError("trusted baseline must be materialized outside the checked-out repository")
 
 
@@ -234,9 +216,9 @@ def evaluate(output_path: Path, baseline_path: Path, report_paths: list[Path], r
     root = repository_root.resolve()
     roots = allowed_roots(root)
     state = _Evaluation(root=root, reviewed=load_baseline(_trusted_baseline_path(baseline_path, root, roots)))
-    safe_output = confine_path(str(output_path), roots, ".json")
+    safe_output = confine_json(output_path, roots)
     safe_report = {
-        "reports": [state.report(path, confine_path(str(path), roots, ".json")) for path in report_paths],
+        "reports": [state.report(path, confine_json(path, roots)) for path in report_paths],
         "policy": "block HIGH/CRITICAL and any secret finding",
     }
     with open(safe_output, "w", encoding="utf-8") as handle:

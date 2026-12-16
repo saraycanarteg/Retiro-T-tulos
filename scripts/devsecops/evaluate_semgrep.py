@@ -6,40 +6,23 @@ import hashlib
 import json
 import os
 import sys
-import tempfile
 from collections import Counter
 from pathlib import Path
 
 REVIEWED_KEYS = ("path", "line", "rule_id", "context_sha256", "reason")
 CONTAINER_PREFIX = "/src/"
 
+# Load the shared trusted helper from this script's own directory (the
+# materialized trust bundle), also when Python runs in isolated mode (-I).
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
 
-class ValidationError(ValueError):
-    """Input cannot be safely evaluated under the repository policy."""
-
-
-def allowed_roots(repository_root: Path) -> tuple[str, ...]:
-    """Directories from which report, baseline and output files may be used."""
-    roots = [str(repository_root), tempfile.gettempdir()]
-    runner_temp = os.environ.get("RUNNER_TEMP")
-    if runner_temp:
-        roots.append(runner_temp)
-    return tuple(os.path.normcase(os.path.realpath(root)) for root in roots)
-
-
-def confine_path(candidate: str, roots: tuple[str, ...], suffix: str | None = None) -> str:
-    """Return the canonical path if, after resolving symlinks and '..', it stays inside a root."""
-    resolved = os.path.normcase(os.path.realpath(candidate))
-    for root in roots:
-        if resolved.startswith(root.rstrip(os.sep) + os.sep):
-            if suffix and not resolved.endswith(suffix):
-                raise ValidationError(f"expected a {suffix} file: {candidate}")
-            return resolved
-    raise ValidationError(f"path is outside the allowed directories: {candidate}")
+from safe_paths import ValidationError, allowed_roots, confine_json, confine_to_repository  # noqa: E402
 
 
 def _load_json(candidate: Path, roots: tuple[str, ...]) -> object:
-    safe_path = confine_path(str(candidate), roots, ".json")
+    safe_path = confine_json(candidate, roots)
     with open(safe_path, encoding="utf-8") as handle:
         return json.load(handle)
 
@@ -68,9 +51,8 @@ def _finding_path(result: dict) -> str:
 
 def context_hash(repository_root: Path, path: str, line: int) -> str | None:
     """Hash the source lines around a finding; None when the path escapes the repository."""
-    root = os.path.normcase(os.path.realpath(repository_root))
     try:
-        source = confine_path(os.path.join(root, path), (root,))
+        source = confine_to_repository(repository_root, path)
     except ValidationError:
         return None
     if not os.path.isfile(source) or line <= 0:

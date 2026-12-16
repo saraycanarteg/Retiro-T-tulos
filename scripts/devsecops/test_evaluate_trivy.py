@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import evaluate_trivy
+import safe_paths
 from evaluate_trivy import ValidationError, evaluate, main
 
 
@@ -154,8 +154,9 @@ class TrivyEvaluatorTests(unittest.TestCase):
 
     def test_unknown_misconfiguration_status_fails_closed(self) -> None:
         self.baseline([])
+        report = self.misconfiguration(status="IGNORED")
         with self.assertRaisesRegex(ValidationError, "unknown status"):
-            self.run_report(self.misconfiguration(status="IGNORED"))
+            self.run_report(report)
 
     def test_non_dict_result_fails_closed(self) -> None:
         self.baseline([])
@@ -168,29 +169,31 @@ class TrivyEvaluatorTests(unittest.TestCase):
         outside = self.root.parent / "outside-Dockerfile"
         outside.write_text("FROM scratch\n", encoding="utf-8")
         self.baseline([])
+        report = self.misconfiguration(target="../outside-Dockerfile")
         with patch("builtins.open", wraps=open) as opened:
             with self.assertRaisesRegex(ValidationError, "escapes repository"):
-                self.run_report(self.misconfiguration(target="../outside-Dockerfile"))
+                self.run_report(report)
         read_paths = [os.path.normcase(os.path.realpath(call.args[0])) for call in opened.call_args_list]
         self.assertNotIn(os.path.normcase(os.path.realpath(outside)), read_paths)
 
     def test_absolute_target_outside_repository_fails_closed(self) -> None:
         self.baseline([])
-        outside = (self.root.parent / "outside-Dockerfile").as_posix()
+        report = self.misconfiguration(target=(self.root.parent / "outside-Dockerfile").as_posix())
         with self.assertRaisesRegex(ValidationError, "escapes repository"):
-            self.run_report(self.misconfiguration(target=outside))
+            self.run_report(report)
 
     def test_baseline_target_with_traversal_is_rejected(self) -> None:
         self.baseline([self.exact_exception(target="../frontend/Dockerfile")])
+        report = self.misconfiguration()
         with self.assertRaisesRegex(ValidationError, "repository-relative path"):
-            self.run_report(self.misconfiguration())
+            self.run_report(report)
 
     # --- path traversal through command-line arguments --------------------
 
     def restricted_temp(self):
         allowed_tmp = self.root.parent / "allowed-tmp"
         allowed_tmp.mkdir(exist_ok=True)
-        return patch.object(evaluate_trivy.tempfile, "gettempdir", return_value=str(allowed_tmp)), \
+        return patch.object(safe_paths.tempfile, "gettempdir", return_value=str(allowed_tmp)), \
             patch.dict(os.environ, {"RUNNER_TEMP": ""})
 
     def test_report_argument_outside_allowed_roots_fails_closed(self) -> None:

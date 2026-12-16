@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import evaluate_semgrep
+import safe_paths
 from evaluate_semgrep import ValidationError, evaluate, main
 
 SOURCE_TEXT = "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\n"
@@ -131,7 +131,7 @@ class SemgrepEvaluatorTests(unittest.TestCase):
         allowed_tmp.mkdir()
         self.baseline()
         self.report()
-        with patch.object(evaluate_semgrep.tempfile, "gettempdir", return_value=str(allowed_tmp)), \
+        with patch.object(safe_paths.tempfile, "gettempdir", return_value=str(allowed_tmp)), \
                 patch.dict(os.environ, {"RUNNER_TEMP": ""}):
             with self.assertRaisesRegex(ValidationError, "outside the allowed directories"):
                 evaluate(self.report_path, self.baseline_path, self.root)
@@ -140,7 +140,7 @@ class SemgrepEvaluatorTests(unittest.TestCase):
         self.baseline()
         self.report()
         escaping = self.root / ".." / ".." / ".." / "report.json"
-        with patch.object(evaluate_semgrep.tempfile, "gettempdir", return_value=str(self.root)), \
+        with patch.object(safe_paths.tempfile, "gettempdir", return_value=str(self.root)), \
                 patch.dict(os.environ, {"RUNNER_TEMP": ""}):
             with self.assertRaises(ValidationError):
                 evaluate(escaping, self.baseline_path, self.root)
@@ -162,7 +162,7 @@ class SemgrepEvaluatorTests(unittest.TestCase):
             os.symlink(self.report_path, link)
         except OSError:
             self.skipTest("symlink creation not permitted")
-        with patch.object(evaluate_semgrep.tempfile, "gettempdir", return_value=str(allowed_tmp)), \
+        with patch.object(safe_paths.tempfile, "gettempdir", return_value=str(allowed_tmp)), \
                 patch.dict(os.environ, {"RUNNER_TEMP": ""}):
             with self.assertRaisesRegex(ValidationError, "outside the allowed directories"):
                 evaluate(link, self.baseline_path, self.root)
@@ -188,7 +188,7 @@ class SemgrepEvaluatorTests(unittest.TestCase):
         self.baseline()
         self.report()
         with patch("sys.argv", ["evaluate_semgrep.py", str(self.report_path), str(self.baseline_path)]), \
-                patch.object(evaluate_semgrep.tempfile, "gettempdir", return_value=str(allowed_tmp)), \
+                patch.object(safe_paths.tempfile, "gettempdir", return_value=str(allowed_tmp)), \
                 patch.dict(os.environ, {"RUNNER_TEMP": ""}), \
                 contextlib.redirect_stderr(io.StringIO()) as errors:
             self.assertEqual(main(), 2)

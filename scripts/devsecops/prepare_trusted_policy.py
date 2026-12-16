@@ -13,6 +13,7 @@ TRUSTED_FILES = (
     "scripts/devsecops/prepare_trusted_policy.py",
     "scripts/devsecops/evaluate_semgrep.py",
     "scripts/devsecops/evaluate_trivy.py",
+    "scripts/devsecops/safe_paths.py",
     ".gitleaks.toml",
     "scripts/devsecops/semgrep-reviewed-findings.json",
     "scripts/devsecops/trivy-reviewed-findings.json",

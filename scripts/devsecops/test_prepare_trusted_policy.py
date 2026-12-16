@@ -7,6 +7,7 @@ import hashlib
 import io
 import json
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -33,6 +34,7 @@ class TrustedPolicyTests(unittest.TestCase):
             "scripts/devsecops/prepare_trusted_policy.py",
             "scripts/devsecops/evaluate_semgrep.py",
             "scripts/devsecops/evaluate_trivy.py",
+            "scripts/devsecops/safe_paths.py",
         }:
             content = (SOURCE_ROOT / repo_path).read_bytes()
         else:
@@ -159,6 +161,37 @@ class TrustedPolicyTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "outside the checked-out repository"):
                 materialize_trusted_policy(base, root / "trusted-out", root)
 
+    # --- shared safe_paths module is part of the trust bundle --------------
+
+    def test_hash_mismatch_in_shared_safe_paths_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "repo"
+            base, _ = self.create_trusted_commit(root, alter_hash="scripts/devsecops/safe_paths.py")
+            output = Path(temporary) / "out"
+            with self.assertRaisesRegex(ValueError, "integrity check failed for scripts/devsecops/safe_paths.py"):
+                materialize_trusted_policy(base, output, root)
+
+    def test_materialized_evaluators_import_only_the_bundled_safe_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "repo"
+            base, trusted = self.create_trusted_commit(root)
+            bundle = Path(temporary) / "trusted-policy"
+            materialize_trusted_policy(base, bundle, root)
+            self.assertEqual((bundle / "safe_paths.py").read_bytes(), trusted["scripts/devsecops/safe_paths.py"])
+            # A PR-controlled module in the working directory must never shadow the bundled helper.
+            (root / "safe_paths.py").write_text("raise SystemExit(99)\n", encoding="utf-8")
+            report = Path(temporary) / "semgrep.json"
+            report.write_text('{"results": []}', encoding="utf-8")
+            baseline = Path(temporary) / "semgrep-baseline.json"
+            baseline.write_text('{"findings": []}', encoding="utf-8")
+            for flags in ([], ["-I"]):
+                with self.subTest(flags=flags):
+                    completed = subprocess.run(
+                        [sys.executable, *flags, str(bundle / "evaluate_semgrep.py"), str(report), str(baseline)],
+                        cwd=root, capture_output=True, text=True, check=False,
+                    )
+                    self.assertEqual(completed.returncode, 0, completed.stderr)
+
     # --- command argument injection through BASE_SHA ----------------------
 
     MALICIOUS_BASE_SHAS = (
@@ -184,18 +217,20 @@ class TrustedPolicyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary) / "repo"
             root.mkdir()
+            output = Path(temporary) / "out"
             for candidate in self.MALICIOUS_BASE_SHAS:
                 with self.subTest(candidate=candidate), \
                         patch("prepare_trusted_policy.subprocess.run") as run:
                     with self.assertRaisesRegex(ValueError, "full lowercase hexadecimal commit SHA"):
-                        materialize_trusted_policy(candidate, Path(temporary) / "out", root)
+                        materialize_trusted_policy(candidate, output, root)
                     run.assert_not_called()
-                    self.assertFalse((Path(temporary) / "out").exists())
+                    self.assertFalse(output.exists())
 
     def test_resolve_base_commit_rejects_option_like_value(self) -> None:
+        root = Path.cwd()
         with patch("prepare_trusted_policy.subprocess.run") as run:
             with self.assertRaises(ValueError):
-                resolve_base_commit("--version", Path.cwd())
+                resolve_base_commit("--version", root)
             run.assert_not_called()
 
     def test_main_fails_closed_for_malicious_base_sha(self) -> None:
