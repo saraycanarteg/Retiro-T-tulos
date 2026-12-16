@@ -1,9 +1,10 @@
-# Capa PostgreSQL, autorización y auditoría — C1 + C2 (Carlos)
+# Capa PostgreSQL, autorización, auditoría y agenda — C1 + C2 + C3 (Carlos)
 
-Esquema relacional, política RBAC, bitácora hash-encadenada y roles de mínimo
-privilegio, alineados con el contrato vigente de `backend/app/main.py` y con
-`Documentos/planv1.0.0.md`. Todavía **no** sustituye al `Store` en memoria ni a
-las cabeceras demo de la API: esa integración corresponde a C6 (Alexander + Carlos).
+Esquema relacional, política RBAC, bitácora hash-encadenada, roles de mínimo
+privilegio y agenda/calendario versionado, alineados con el contrato vigente de
+`backend/app/main.py` y con `Documentos/planv1.0.0.md`. Todavía **no** sustituye al
+`Store` en memoria ni a las cabeceras demo de la API: esa integración corresponde
+a C6 (Alexander + Carlos).
 
 ## Qué incluye
 
@@ -21,8 +22,12 @@ las cabeceras demo de la API: esa integración corresponde a C6 (Alexander + Car
   transacción y `verify_audit_chain` (SHA-256 encadenado).
 - `scripts/db/verificar_roles.py`: comprueba en vivo que `espe_app` no puede hacer
   DDL ni `UPDATE`/`DELETE`/`TRUNCATE` sobre `auditoria.eventos`.
-- `backend/alembic/`: configuración y migraciones `0001_initial_schema` +
-  `0002_sesiones`.
+- `backend/app/modules/agenda/calendario.py`: calendario anual versionado,
+  feriados nacionales/locales/de sede, cierres y `es_dia_habil`.
+- `backend/app/modules/agenda/reservas.py`: `crear_cupo`, `listar_cupos_disponibles`
+  y `reservar_cupo` (reserva/reagendamiento atómico con `FOR UPDATE`).
+- `backend/alembic/`: configuración y migraciones `0001_initial_schema`,
+  `0002_sesiones` y `0003_calendario`.
 - `backend/tests/db/`, `backend/tests/identidad/`, `backend/tests/auditoria/`,
   `backend/tests/seguridad/`: pruebas de esquema, RBAC, cadena de auditoría y
   privilegios de base de datos.
@@ -33,7 +38,7 @@ las cabeceras demo de la API: esa integración corresponde a C6 (Alexander + Car
 |---|---|---|
 | `identidad` | `usuarios`, `roles_asignados`, `sesiones` | Actores nominales, roles del prototipo (`estudiante`, `director`, `uar`, `senescyt`) y sesiones con token hasheado. |
 | `expedientes` | `carreras`, `expedientes`, `revisiones`, `documentos`, `entregas` | Solicitud, estados, revisiones curricular/UAR, documentos firmados y entrega única. |
-| `agenda` | `sedes`, `cupos`, `cierres`, `citas`, `reagendamientos` | Sedes, cupos, cierres, una cita activa por expediente/cupo e historial de reagendamiento. |
+| `agenda` | `sedes`, `cupos`, `cierres`, `citas`, `reagendamientos`, `calendario_versiones`, `feriados` | Sedes (provincia/cantón/zona/horario), cupos, cierres, una cita activa por expediente/cupo, historial de reagendamiento y calendario anual versionado (borrador/vigente/reemplazado). |
 | `auditoria` | `eventos` | Bitácora encadenada por hash; `espe_app` solo puede `SELECT` e `INSERT`. |
 
 ### Correspondencia con `main.py`
@@ -53,9 +58,11 @@ las cabeceras demo de la API: esa integración corresponde a C6 (Alexander + Car
   verificada es obligatoria; un retiro por estudiante no lleva constancia; el
   retiro por familiar puede completar la constancia después (modelada como
   documento `constancia_entrega` y `entregas.certificado_documento_id`).
-- **Jornada**: `cupos` exige inicio >= 07:00 y fin <= 16:00 en
-  `America/Guayaquil`, y día hábil (lunes a viernes). Los feriados nacionales y
-  cierres locales se validan en la API/calendario, no con un `CHECK` inmutable.
+- **Jornada**: desde C3, un trigger (`agenda.validar_cupo`) valida que el cupo
+  caiga en día hábil y dentro de `hora_apertura`/`hora_cierre` de la sede,
+  calculando la hora local con `sedes.zona_horaria` (no fija a Guayaquil). Las
+  sedes siguen limitadas a 07:00–16:00. Los feriados y cierres se validan con el
+  calendario versionado y `agenda.cierres` al crear/listar/reservar.
 - **Documentos**: `sha256` de 64 hexadecimales; solo `uar`/`sistema` suben actas,
   certificados, libros, nóminas y constancias; solo `senescyt` deposita
   `resolucion`; se bloquean duplicados por `(expediente, tipo, sha256)` y
@@ -134,6 +141,52 @@ python scripts/db/verificar_roles.py
 - Las pruebas `tests/seguridad/` aprovisionan ambos roles en la base desechable y
   verifican los privilegios en vivo.
 
+## C3 — agenda, calendario versionado y concurrencia
+
+### Calendario (`app.modules.agenda.calendario`)
+
+- `crear_version_calendario(session, anio, fuente, feriados, creado_por)` crea una
+  versión en `borrador` y numera correlativamente por año; valida fechas del año,
+  tipo, ámbito y motivo antes de tocar la BD.
+- `publicar_version_calendario(session, version_id, publicado_por, ahora)` pasa la
+  anterior `vigente` a `reemplazado` y publica la nueva; el índice único parcial
+  garantiza una sola versión vigente por año.
+- `feriados_nacionales_2027()` contiene los 11 feriados/traslados oficiales 2027
+  (MIPRO 2025–2030) listos para cargar.
+- `es_dia_habil(session, sede_id, dia)` bloquea:
+  - sábados y domingos;
+  - cierres puntuales de `agenda.cierres` (flujo `/calendar/closures`);
+  - feriados `nacional`/`traslado` (ámbito nacional);
+  - feriados `local` por `provincia` o `canton` comparando con la sede;
+  - `cierre_institucional` por `sede_id`.
+  Si no hay versión vigente para 2027, aplica el respaldo nacional 2027.
+- `listar_feriados_vigentes(session, anio)` devuelve los feriados de la versión
+  vigente.
+
+### Cupos y reservas (`app.modules.agenda.reservas`)
+
+- `crear_cupo(...)`: valida sede, zona horaria, día hábil, horario particular de la
+  sede y calendario antes de insertar; el trigger de BD repite la validación de
+  día/horario como última barrera.
+- `listar_cupos_disponibles(...)`: solo devuelve cupos futuros, sin cita `ACTIVA`,
+  hábiles, no cerrados y dentro del horario de la sede.
+- `reservar_cupo(session, expediente_id, cupo_id, actor_id, motivo="", ahora=None)`:
+  - bloquea primero el expediente (`FOR UPDATE`) y luego el cupo;
+  - exige estado `LISTO_PARA_RETIRO` o `TURNO_AGENDADO`, cupo futuro y fecha hábil;
+  - si el expediente ya tiene cita `ACTIVA` en otro cupo, exige motivo no vacío,
+    marca la anterior como `REAGENDADA`, inserta la nueva `ACTIVA`, registra
+    `agenda.reagendamientos` (actor, motivo, cupos anterior/nuevo) y deja libre el
+    cupo anterior;
+  - repetir el mismo cupo activo es idempotente (no duplica citas);
+  - actualiza `expedientes.estado` a `TURNO_AGENDADO` e incrementa `version`.
+- Excepciones para mapear en C6: `AgendaError` (fecha/horario/calendario),
+  `CupoNoDisponible`, `MotivoRequerido`, `EstadoExpedienteInvalido`,
+  `ExpedienteNoEncontrado`.
+- Concurrencia: dos transacciones sobre el mismo cupo se serializan por el
+  `FOR UPDATE` + índice único parcial de citas `ACTIVAS`; solo una confirma.
+- `reservar_cupo` no hace commit; C6 lo llamará dentro de la misma transacción que
+  el evento de auditoría.
+
 ## Cómo ejecutar migraciones y pruebas
 
 Base de datos desechable con Docker (puerto de ejemplo `55433`):
@@ -159,10 +212,10 @@ TEST_DATABASE_URL='postgresql+psycopg://retiro:retiro@127.0.0.1:55433/retiro_tes
   uv run --with-requirements requirements.txt pytest -q
 ```
 
-Pruebas C1 + C2 (con base): `34 passed` (7 esquema, 5 autorización, 3 contraseñas,
-6 auditoría, 4 roles de BD, 2 sesiones, 7 API en memoria). Sin
-`TEST_DATABASE_URL`, las pruebas que requieren PostgreSQL se omiten y la suite de
-Alexander sigue funcionando: `15 passed, 19 skipped`.
+Pruebas C1 + C2 + C3 (con base): `43 passed` (7 esquema, 5 autorización,
+3 contraseñas, 6 auditoría, 4 roles de BD, 2 sesiones, 9 agenda/calendario,
+7 API en memoria). Sin `TEST_DATABASE_URL`, las pruebas que requieren PostgreSQL
+se omiten y la suite de Alexander sigue funcionando: `15 passed, 28 skipped`.
 
 ## Decisiones y pendientes para C6 (integración)
 
@@ -177,9 +230,13 @@ Alexander sigue funcionando: `15 passed, 19 skipped`.
 - **Integración de la API**: sustituir `Store` por repositorios SQLAlchemy,
   llamar a `append_event` en la misma transacción de cada operación y mapear
   `case.appointment` a la cita `ACTIVA`; los endpoints y estados no cambian.
-- **Calendario versionado**: los feriados 2027 y cierres locales siguen en la API;
-  C3/C6 puede normalizarlos en una tabla `calendario` versionada sin romper el
-  contrato.
+- **Calendario versionado en la API**: C3 deja las tablas y servicios listos;
+  falta que `main.py` deje de usar su lista fija de feriados 2027 y consulte
+  `es_dia_habil`/`listar_cupos_disponibles`/`reservar_cupo` en C6. El endpoint
+  `/calendar/closures` puede seguir escribiendo `agenda.cierres` o migrarse a
+  `feriados` con ámbito sede.
+- **C4 (respaldo/restauración)**: pendiente; se hará sobre la base migrada con
+  `pg_dump`/`pg_restore` en una base aislada y comparación de registros.
 - **Auditoría RFC 8785**: la serialización canónica actual es JSON determinista
   (claves ordenadas, sin espacios). La integración con el verificador externo
   (Stiven) puede sustituirla por JCS RFC 8785 sin cambiar la tabla.

@@ -77,9 +77,17 @@ def _insert_cupo(engine, cupo_id, sede_id, inicia_en, duracion=60, creado_por=No
 def test_migracion_crea_esquemas_y_tablas_esperadas(db_engine):
     inspector = inspect(db_engine)
     expected = {
-        "identidad": {"usuarios", "roles_asignados"},
+        "identidad": {"usuarios", "roles_asignados", "sesiones"},
         "expedientes": {"carreras", "expedientes", "revisiones", "documentos", "entregas"},
-        "agenda": {"sedes", "cupos", "cierres", "citas", "reagendamientos"},
+        "agenda": {
+            "sedes",
+            "cupos",
+            "cierres",
+            "citas",
+            "reagendamientos",
+            "calendario_versiones",
+            "feriados",
+        },
         "auditoria": {"eventos"},
     }
     for schema, tables in expected.items():
@@ -89,7 +97,7 @@ def test_migracion_crea_esquemas_y_tablas_esperadas(db_engine):
         revision = conn.execute(
             text("SELECT version_num FROM public.alembic_version")
         ).scalar_one()
-    assert revision == "0002_sesiones"
+    assert revision == "0003_calendario"
 
 
 def test_estado_de_expediente_y_roles_validos(db_engine):

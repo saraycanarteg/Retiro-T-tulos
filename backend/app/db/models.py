@@ -270,6 +270,12 @@ class Sede(Base):
         Uuid, primary_key=True, server_default=text("gen_random_uuid()")
     )
     nombre: Mapped[str] = mapped_column(String(120), unique=True, nullable=False)
+    provincia: Mapped[str] = mapped_column(
+        String(80), nullable=False, server_default=text("''")
+    )
+    canton: Mapped[str] = mapped_column(
+        String(80), nullable=False, server_default=text("''")
+    )
     zona_horaria: Mapped[str] = mapped_column(
         String(64), nullable=False, server_default=text("'America/Guayaquil'")
     )
@@ -284,24 +290,107 @@ class Sede(Base):
     )
 
 
+class CalendarioVersion(Base):
+    __tablename__ = "calendario_versiones"
+    __table_args__ = (
+        CheckConstraint("anio BETWEEN 2020 AND 2100", name="anio_valido"),
+        CheckConstraint("version >= 1", name="version_positiva"),
+        CheckConstraint(
+            _in("estado", ("borrador", "vigente", "reemplazado")),
+            name="estado_valido",
+        ),
+        CheckConstraint("length(btrim(fuente)) > 0", name="fuente_no_vacia"),
+        CheckConstraint(
+            "estado <> 'vigente' OR (publicado_por IS NOT NULL AND publicado_en IS NOT NULL)",
+            name="vigente_con_publicacion",
+        ),
+        UniqueConstraint("anio", "version", name="uq_calendario_anio_version"),
+        Index(
+            "uq_calendario_vigente_por_anio",
+            "anio",
+            unique=True,
+            postgresql_where=text("estado = 'vigente'"),
+        ),
+        {"schema": "agenda"},
+    )
+
+    id: Mapped[object] = mapped_column(
+        Uuid, primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    anio: Mapped[int] = mapped_column(Integer, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    estado: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default=text("'borrador'")
+    )
+    fuente: Mapped[str] = mapped_column(Text, nullable=False)
+    creado_por: Mapped[object | None] = mapped_column(
+        Uuid, ForeignKey("identidad.usuarios.id", ondelete="SET NULL")
+    )
+    creado_en: Mapped[object] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+    publicado_por: Mapped[object | None] = mapped_column(
+        Uuid, ForeignKey("identidad.usuarios.id", ondelete="SET NULL")
+    )
+    publicado_en: Mapped[object | None] = mapped_column(DateTime(timezone=True))
+
+
+class Feriado(Base):
+    __tablename__ = "feriados"
+    __table_args__ = (
+        CheckConstraint(
+            _in(
+                "tipo",
+                ("nacional", "traslado", "local", "cierre_institucional"),
+            ),
+            name="tipo_valido",
+        ),
+        CheckConstraint(
+            _in("ambito", ("nacional", "provincia", "canton", "sede")),
+            name="ambito_valido",
+        ),
+        CheckConstraint("length(btrim(motivo)) > 0", name="motivo_no_vacio"),
+        CheckConstraint("length(btrim(fuente)) > 0", name="fuente_no_vacia"),
+        CheckConstraint(
+            "(tipo IN ('nacional', 'traslado') AND ambito = 'nacional' "
+            "AND provincia IS NULL AND canton IS NULL AND sede_id IS NULL) OR "
+            "(tipo = 'local' AND ambito = 'provincia' AND provincia IS NOT NULL "
+            "AND canton IS NULL AND sede_id IS NULL) OR "
+            "(tipo = 'local' AND ambito = 'canton' AND provincia IS NOT NULL "
+            "AND canton IS NOT NULL AND sede_id IS NULL) OR "
+            "(tipo = 'cierre_institucional' AND ambito = 'sede' "
+            "AND sede_id IS NOT NULL AND provincia IS NULL AND canton IS NULL)",
+            name="ambito_coherente",
+        ),
+        Index("ix_feriados_version_fecha", "version_id", "fecha"),
+        {"schema": "agenda"},
+    )
+
+    id: Mapped[object] = mapped_column(
+        Uuid, primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    version_id: Mapped[object] = mapped_column(
+        Uuid,
+        ForeignKey("agenda.calendario_versiones.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    fecha: Mapped[object] = mapped_column(Date, nullable=False)
+    tipo: Mapped[str] = mapped_column(String(24), nullable=False)
+    ambito: Mapped[str] = mapped_column(String(16), nullable=False)
+    provincia: Mapped[str | None] = mapped_column(String(80))
+    canton: Mapped[str | None] = mapped_column(String(80))
+    sede_id: Mapped[object | None] = mapped_column(
+        Uuid, ForeignKey("agenda.sedes.id", ondelete="CASCADE")
+    )
+    motivo: Mapped[str] = mapped_column(String(200), nullable=False)
+    fuente: Mapped[str] = mapped_column(String(200), nullable=False)
+
+
 class Cupo(Base):
     __tablename__ = "cupos"
     __table_args__ = (
         CheckConstraint("length(btrim(id)) BETWEEN 1 AND 80", name="id_valido"),
         CheckConstraint("duracion_minutos BETWEEN 15 AND 240", name="duracion_valida"),
-        CheckConstraint(
-            "(inicia_en AT TIME ZONE 'America/Guayaquil')::time >= TIME '07:00:00'",
-            name="inicio_desde_7",
-        ),
-        CheckConstraint(
-            "((inicia_en AT TIME ZONE 'America/Guayaquil')::time "
-            "+ (duracion_minutos * INTERVAL '1 minute')) <= TIME '16:00:00'",
-            name="fin_hasta_16",
-        ),
-        CheckConstraint(
-            "EXTRACT(ISODOW FROM (inicia_en AT TIME ZONE 'America/Guayaquil')) BETWEEN 1 AND 5",
-            name="dia_habil",
-        ),
         Index("ix_cupos_sede_inicio", "sede_id", "inicia_en"),
         {"schema": "agenda"},
     )
