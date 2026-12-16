@@ -1,48 +1,45 @@
 flowchart TD
-    subgraph S1["1 · SOLICITUD Y CUMPLIMIENTO CURRICULAR"]
-        E1(["Estudiante solicita título"]) --> P1["Plataforma valida carrera CES vigente\ny abre expediente único"]
-        P1 --> D1["Director/a de Carrera registra\nInforme curricular (solo formulario, sin archivos)"]
+    subgraph S1["1 · SOLICITUD Y REVISIÓN CURRICULAR"]
+        E1(["Estudiante solicita título\nPOST /cases"]) --> P1["Estado: SOLICITADO\nExpediente único por solicitud"]
+        P1 --> D1["Director/a de Carrera evalúa\nPOST /review/curricular\n(solo formulario, prohibido subir archivos)"]
         D1 --> Q1{"¿Cumple\ncurrículo?"}
-        Q1 -- No --> IMP1["Devuelve con impedimento\n(subsanable, conserva historial)"]
-        IMP1 -. "Estudiante subsana" .-> D1
+        Q1 -- No --> IMP1["DETENIDO (curricular)\nIndica impedimento obligatorio"]
+        IMP1 -. "Estudiante subsana\nPOST /resubmit (conserva historial)" .-> D1
     end
 
-    Q1 -- Sí --> SEC1
+    Q1 -- Sí --> U1
 
-    subgraph S2["2 · CERTIFICACIÓN (SECRETARIO/A) Y EMISIÓN (UREG)"]
-        SEC1["Secretario/a Académico/a verifica legalidad,\nemite Certificado de malla, Acta libro de grados\ny elabora Acta consolidada"] --> Q2{"¿Expediente\ncompleto?"}
-        Q2 -- No --> IMP2["Devuelve con impedimento documental\n(subsanable, conserva historial)"]
-        IMP2 -. "Estudiante subsana" .-> SEC1
-        Q2 -- Sí --> U1["UREG (antes UAR): único rol universitario\nque sube Acta consolidada firmada\n(inicia SLA 3d portafolio / 45d SNIESE)"]
-        U1 --> U2["UREG registra refrendación Rector/a\ny genera nómina CSV validada (anti-fórmulas)"]
-        U2 --> PROV["Estudiante ve copia provisional marcada\nen TODAS las páginas:\nNO OFICIAL — SIN LEGALIZACIÓN/REGISTRO"]
+    subgraph S2["2 · REVISIÓN UAR (UREG) Y EMISIÓN PROVISIONAL"]
+        U1["CURRICULO_APROBADO\nUAR (UREG) revisa expediente\nPOST /review/uar"] --> Q2{"¿Expediente\ncompleto?"}
+        Q2 -- No --> IMP2["DETENIDO (uar)\nIndica impedimento obligatorio"]
+        IMP2 -. "Estudiante subsana\nPOST /resubmit (conserva historial)" .-> U1
+        Q2 -- Sí --> U2["EN_LEGALIZACION\nSolo UAR sube documentos institucionales\n(certificado, libro, acta, nómina)"]
+        U2 --> PROV["GET /provisional-copy (Cache-Control: no-store)\nCopia marcada en TODAS las páginas:\nNO OFICIAL — SIN LEGALIZACIÓN/REGISTRO"]
     end
 
-    U2 -- "Puerto conectable IntegracionNacionalPort" --> EXT1
+    U2 -- "Puerto conectable\n(depósito externo o SNIESE-MINEDEC)" --> EXT1
 
-    subgraph S3["3 · REGISTRO SNIESE-MINEDEC / DEPÓSITO RESOLUCIÓN EXTERNA"]
-        EXT1["Modo A: Auto-registro SNIESE-MINEDEC\nModo B (clase): Depósito write-only SENESCYT/MINEDEC\n(POST resolución firmada + manifiesto; 403 lectura)"]
-        EXT1 --> HIDE["Desde recepción oficial:\ncopia provisional OCULTADA en backend/caché\nEstudiante ve solo carrera y fecha de emisión"]
+    subgraph S3["3 · DEPÓSITO EXTERNO WRITE-ONLY Y VERIFICACIÓN AUTOMÁTICA"]
+        EXT1["SENESCYT / MINEDEC (write-only)\nPOST /documents (kind=resolucion)\n403 en toda lectura/descarga"] --> V1["Servidor ejecuta automáticamente bajo CryptoProfile activo:\nAnti-downgrade + digest SHA-256/384 + firma/CA + OCSP/CRL"]
+        V1 --> Q3{"¿Resultado\nverificación?"}
+        Q3 -- "Hash/firma inválida\no cert revocado (422)" --> VFAIL["VERIFICACION_FALLIDA\nBloquea /confirm y aviso\nPermite recarga autenticada"]
+        VFAIL -. "Nueva carga válida" .-> EXT1
+        Q3 -- "OCSP caído / unknown\n(Fail-closed)" --> VPEND["VERIFICACION_PENDIENTE_REVOCACION\nCopia provisional revocada (410)\nBloquea /confirm hasta verificar"]
+        VPEND -. "Recarga / reintento" .-> EXT1
+        Q3 -- "Válida" --> HIDE["PENDIENTE_CONFIRMACION_DEMO\nCopia provisional revocada (410 Gone)\nEstudiante ve solo carrera e issued_at"]
     end
 
-    EXT1 -- "Canal TLS + firma + nonce anti-replay" --> V1
+    HIDE --> U3
 
-    subgraph S4["4 · VERIFICACIÓN CRIPTOGRÁFICA AUTOMÁTICA (SIN CLIC MANUAL) Y AVISO"]
-        V1["Servidor ejecuta automáticamente bajo CryptoProfile activo:\nSHA-256/384 exacto + firma PAdES/manifiesto + CA + OCSP/CRL"] --> Q3{"¿Resultado\nverificación?"}
-        Q3 -- "Fallida / Revocado" --> VFAIL["VERIFICACION_FALLIDA:\nbloquea aviso, audita y pide nueva carga"]
-        VFAIL -. "Recarga autenticada" .-> EXT1
-        Q3 -- "OCSP caído / unknown\n(Fail-closed)" --> VPEND["VERIFICACION_PENDIENTE_REVOCACION:\nencola reintento outbox, bloquea aviso"]
-        VPEND -. "Reintento outbox" .-> V1
-        Q3 -- "Válida" --> U3["UREG confirma título listo para retiro"]
-        U3 --> NOTIF["Outbox idempotente envía aviso por correo\n(sin adjuntos ni PII sensible)"]
-    end
-
-    NOTIF -- "Solo tras verificación válida + confirmación UREG" --> A1
-
-    subgraph S5["5 · AGENDA ATÓMICA Y RETIRO FÍSICO"]
-        A1["Estudiante elige sede, día hábil y franja\n(o autoriza retiro por tercero)"] --> A2["Reserva atómica SELECT FOR UPDATE\nvalida feriados/cupos y emite QR JWS sin PII"]
-        A2 --> REAG["Estudiante o UREG pueden reagendar\ncon motivo obligatorio (revoca QR previo)"]
-        REAG -. "Nueva franja" .-> A2
-        A2 --> RET["Ventanilla UREG coteja identidad (titular o tercero),\nconsume QR en transacción y registra entrega única"]
-        RET --> FIN(["Título entregado + comprobante\n(UNIQUE impide 2da entrega)"])
+    subgraph S4["4 · CONFIRMACIÓN UAR, AGENDA 07:00–16:00 Y RETIRO"]
+        U3["UAR confirma disponibilidad\nPOST /confirm (dual UAR opcional R-04)"] --> NOTIF["LISTO_PARA_RETIRO\nAviso sin adjuntos ni PII sensible"]
+        NOTIF --> A1["Estudiante elige sede y cupo\n07:00–16:00 America/Guayaquil\nBloquea fines de semana, feriados 2027 y /calendar/closures"]
+        A1 --> A2["TURNO_AGENDADO (reserva atómica)\nPortal muestra los 2 mensajes de retiro\nCERO datos o copias de cédula del familiar"]
+        A2 --> REAG["Estudiante o UAR reagendan\ncon motivo obligatorio (422 si falta)"]
+        REAG -. "Nuevo cupo" .-> A2
+        A2 --> RET["Ventanilla UAR coteja identidad\nPOST /deliver (recipient: estudiante | familiar)"]
+        RET --> Q4{"¿Quién retira?"}
+        Q4 -- "estudiante" --> FIN1(["ENTREGADO\nEntrega única (409 si se repite)"])
+        Q4 -- "familiar" --> CONST["PENDIENTE_CONSTANCIA_ENTREGA\nSolo UAR sube acta/comprobante PDF\nPOST /delivery-certificate"]
+        CONST --> FIN2(["ENTREGADO\nConstancia auditada + hash"])
     end
