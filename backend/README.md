@@ -90,6 +90,15 @@ ser su dueño (transferencia por el DBA).
   sin TLS, iniciar con `ESPE_COOKIE_SECURE=0` (Bearer sigue funcionando).
 - `POST /auth/logout` revoca la sesión y limpia la cookie con los mismos
   atributos. `GET /auth/me` devuelve `{id, rol}`.
+- **Rate limit y CSRF:** `/auth/login` limita intentos con ventana deslizante
+  (`ESPE_LOGIN_RATE_LIMIT=10`, `ESPE_LOGIN_RATE_WINDOW=60`, `429` + `Retry-After`
+  + evento `login_bloqueado_rate_limit`; usa `X-Forwarded-For` solo si
+  `ESPE_TRUSTED_PROXY=1`). Las mutaciones autenticadas únicamente por cookie
+  exigen doble envío CSRF (`X-CSRF-Token` == cookie `csrf_token`).
+- **Copia provisional y verificación de bitácora:** `GET /cases/{id}/provisional-copy`
+  devuelve metadatos con marca de agua (`Cache-Control: no-store`) antes de la
+  resolución y `410 Gone` después. `GET /audit/verify` (solo `uar`) ejecuta
+  `verify_audit_chain` sobre la bitácora encadenada.
 - **Las cabeceras demo están deshabilitadas por defecto en PostgreSQL.** Solo se
   aceptan si `ESPE_ALLOW_DEMO_AUTH=1` (o `create_app(..., allow_demo_auth=True)`)
   y el usuario/rol existen en la base; es un opt-in exclusivo de desarrollo.

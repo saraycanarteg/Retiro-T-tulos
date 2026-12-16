@@ -141,3 +141,30 @@ def test_list_cases_respects_role_scope(client):
     assert all("student_username" in c for c in uar_list.json())
 
     assert client.get("/cases", headers=headers("senescyt")).status_code == 403
+
+
+def test_provisional_copy_and_audit_verify_in_memory(client):
+    est = headers("estudiante")
+    uar = headers("uar")
+    cid = client.post("/cases", json={"career": "Software"}, headers=est).json()["id"]
+
+    prov = client.get(f"/cases/{cid}/provisional-copy", headers=est)
+    assert prov.status_code == 200
+    assert "no-store" in prov.headers.get("cache-control", "")
+    assert prov.json()["valid_for_official_use"] is False
+    assert client.get(f"/cases/{cid}/provisional-copy", headers=headers("estudiante", "otro")).status_code == 404
+    assert client.get(f"/cases/{cid}/provisional-copy", headers=headers("senescyt")).status_code == 403
+
+    # Al recibirse resolución legalizada, la copia provisional deja de estar disponible (410).
+    assert client.post(f"/cases/{cid}/review/curricular", json={"approved": True}, headers=headers("director")).status_code == 200
+    assert client.post(f"/cases/{cid}/review/uar", json={"approved": True}, headers=uar).status_code == 200
+    payload = "resolucion oficial"
+    assert client.post(
+        f"/cases/{cid}/documents",
+        json={"kind": "resolucion", "content": payload, "expected_hash": sha256(payload.encode()).hexdigest()},
+        headers=headers("senescyt"),
+    ).status_code == 201
+    assert client.get(f"/cases/{cid}/provisional-copy", headers=est).status_code == 410
+
+    assert client.get("/audit/verify", headers=est).status_code == 403
+    assert client.get("/audit/verify", headers=uar).json()["valid"] is True

@@ -882,3 +882,104 @@ def test_list_cases_enforces_role_isolation_in_postgres(db_engine, pg_client):
     assert by_id[c2]["student_username"] == "list_est2"
 
     assert client.get("/cases", headers=sen).status_code == 403
+
+
+def test_csrf_double_submit_required_for_cookie_mutations(db_engine, pg_client):
+    client = pg_client
+    _seed_user(db_engine, "csrf_est", "estudiante")
+    login = client.post("/auth/login", json={"usuario": "csrf_est", "password": PASSWORD})
+    assert login.status_code == 200
+    csrf_token = login.json()["csrf_token"]
+    assert login.cookies.get("csrf_token") == csrf_token
+
+    # GET con cookie funciona sin X-CSRF-Token; mutación sin CSRF es rechazada (403).
+    assert client.get("/cases").status_code == 200
+    assert client.post("/cases", json={"career": "Software"}).status_code == 403
+    assert (
+        client.post(
+            "/cases",
+            json={"career": "Software"},
+            headers={"X-CSRF-Token": "invalido"},
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            "/cases",
+            json={"career": "Software"},
+            headers={"X-CSRF-Token": csrf_token},
+        ).status_code
+        == 201
+    )
+
+
+def test_login_rate_limit_blocks_and_audits(db_engine, app_dsn):
+    _seed_user(db_engine, "rl_user", "estudiante")
+    limited_app = create_app(app_dsn, login_rate_limit=3, login_rate_window=60)
+    try:
+        with TestClient(limited_app, base_url="https://testserver") as client:
+            for _ in range(3):
+                assert (
+                    client.post(
+                        "/auth/login",
+                        json={"usuario": "rl_user", "password": "wrong-password"},
+                    ).status_code
+                    == 401
+                )
+            blocked = client.post(
+                "/auth/login",
+                json={"usuario": "rl_user", "password": PASSWORD},
+            )
+            assert blocked.status_code == 429
+            assert int(blocked.headers["retry-after"]) >= 1
+
+        with db_engine.connect() as conn:
+            count = conn.execute(
+                text(
+                    "SELECT COUNT(*) FROM auditoria.eventos "
+                    "WHERE tipo = 'login_bloqueado_rate_limit'"
+                )
+            ).scalar_one()
+        assert count >= 1
+    finally:
+        limited_app.state.backend.close()
+
+
+def test_provisional_copy_and_audit_verify_in_postgres(db_engine, pg_client):
+    client = pg_client
+    _seed_user(db_engine, "prov_est", "estudiante")
+    dir_id = _seed_user(db_engine, "prov_dir", "director")
+    _seed_user(db_engine, "prov_uar", "uar")
+    _seed_user(db_engine, "prov_sen", "senescyt")
+
+    _, est = _login(client, "prov_est")
+    _, director = _login(client, "prov_dir")
+    _, uar = _login(client, "prov_uar")
+    _, sen = _login(client, "prov_sen")
+
+    cid = client.post("/cases", json={"career": "Ingeniería Electrónica"}, headers=est).json()["id"]
+    prov = client.get(f"/cases/{cid}/provisional-copy", headers=est)
+    assert prov.status_code == 200
+    assert "no-store" in prov.headers.get("cache-control", "")
+    assert prov.json()["valid_for_official_use"] is False
+
+    assert client.put(
+        "/careers/Ingenier%C3%ADa%20Electr%C3%B3nica/director",
+        json={"director_id": dir_id},
+        headers=uar,
+    ).status_code == 200
+    assert client.post(f"/cases/{cid}/review/curricular", json={"approved": True}, headers=director).status_code == 200
+    assert client.post(f"/cases/{cid}/review/uar", json={"approved": True}, headers=uar).status_code == 200
+    payload = "resolucion oficial pg"
+    assert client.post(
+        f"/cases/{cid}/documents",
+        json={"kind": "resolucion", "content": payload, "expected_hash": sha256(payload.encode()).hexdigest()},
+        headers=sen,
+    ).status_code == 201
+    assert client.get(f"/cases/{cid}/provisional-copy", headers=est).status_code == 410
+
+    assert client.get("/audit/verify", headers=est).status_code == 403
+    audit = client.get("/audit/verify", headers=uar)
+    assert audit.status_code == 200
+    assert audit.json()["valid"] is True
+    assert audit.json()["total"] >= 4

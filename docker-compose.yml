@@ -88,6 +88,7 @@ services:
       ESPE_S3_BUCKET: ${ESPE_S3_BUCKET:-retiro-titulos-privado}
       ESPE_COOKIE_SECURE: ${ESPE_COOKIE_SECURE:-0}
       ESPE_REQUIRE_PKI_VERIFICATION: ${ESPE_REQUIRE_PKI_VERIFICATION:-0}
+      ESPE_TRUSTED_PROXY: "1"
       TZ: America/Guayaquil
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]

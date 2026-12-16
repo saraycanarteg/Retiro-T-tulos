@@ -7,8 +7,10 @@ dentro de la misma transacción.
 """
 from __future__ import annotations
 
+import hmac
 import json
 import os
+import secrets
 from datetime import datetime, timezone
 from hashlib import sha256
 from typing import Any
@@ -44,7 +46,7 @@ from .modules.almacenamiento.storage import (
     build_storage_from_env,
     build_storage_key,
 )
-from .modules.auditoria.service import append_event
+from .modules.auditoria.service import append_event, verify_audit_chain
 from .modules.cripto.profiles import CryptoProfile
 from .modules.cripto.verifier import SignatureBundle, verify_document_signature
 from .modules.identidad.authz import (
@@ -55,6 +57,7 @@ from .modules.identidad.authz import (
     autorizar,
 )
 from .modules.identidad.passwords import hash_password, verify_password
+from .modules.identidad.rate_limit import SlidingWindowRateLimiter
 from .modules.identidad.sessions import (
     DEFAULT_TTL,
     create_session,
@@ -63,6 +66,18 @@ from .modules.identidad.sessions import (
 )
 
 COOKIE_NAME = "sesion"
+CSRF_COOKIE_NAME = "csrf_token"
+CSRF_HEADER_NAME = "x-csrf-token"
+_MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+_POST_LEGALIZATION_STATES = frozenset(
+    {
+        "PENDIENTE_CONFIRMACION_DEMO",
+        "LISTO_PARA_RETIRO",
+        "TURNO_AGENDADO",
+        "PENDIENTE_CONSTANCIA_ENTREGA",
+        "ENTREGADO",
+    }
+)
 # Hash ficticio para que un usuario inexistente/inactivo cueste igual que uno real.
 _DUMMY_PASSWORD_HASH = hash_password("dummy-password-para-timing-login")
 ROLE_ORDER_SQL = (
@@ -81,6 +96,9 @@ class PostgresBackend:
         allow_demo_auth: bool | None = None,
         storage: DocumentStorage | None = None,
         require_pki: bool | None = None,
+        login_rate_limit: int | None = None,
+        login_rate_window: int | None = None,
+        trusted_proxy: bool | None = None,
     ):
         self.engine = make_engine(database_url)
         self.Session = make_session_factory(self.engine)
@@ -96,20 +114,55 @@ class PostgresBackend:
             if require_pki is None
             else bool(require_pki)
         )
+        self.trusted_proxy = (
+            os.getenv("ESPE_TRUSTED_PROXY", "0") == "1"
+            if trusted_proxy is None
+            else bool(trusted_proxy)
+        )
+        max_attempts = (
+            int(os.getenv("ESPE_LOGIN_RATE_LIMIT", "10"))
+            if login_rate_limit is None
+            else int(login_rate_limit)
+        )
+        window_seconds = (
+            int(os.getenv("ESPE_LOGIN_RATE_WINDOW", "60"))
+            if login_rate_window is None
+            else int(login_rate_window)
+        )
+        self._login_user_limiter = SlidingWindowRateLimiter(max_attempts, window_seconds)
+        self._login_ip_limiter = SlidingWindowRateLimiter(
+            max(max_attempts * 3, 30), window_seconds
+        )
 
     def close(self) -> None:
         self.engine.dispose()
 
     # ------------------------------------------------------------------ auth
     @staticmethod
-    def _token(request: Request) -> str | None:
+    def _token_with_source(request: Request) -> tuple[str | None, str | None]:
         header = request.headers.get("authorization", "")
         if header.lower().startswith("bearer "):
             token = header[7:].strip()
             if token:
-                return token
+                return token, "bearer"
         cookie = request.cookies.get(COOKIE_NAME)
-        return cookie or None
+        if cookie:
+            return cookie, "cookie"
+        return None, None
+
+    @classmethod
+    def _token(cls, request: Request) -> str | None:
+        token, _ = cls._token_with_source(request)
+        return token
+
+    @staticmethod
+    def _check_csrf(request: Request) -> None:
+        if request.method.upper() not in _MUTATING_METHODS:
+            return
+        cookie_token = request.cookies.get(CSRF_COOKIE_NAME, "")
+        header_token = request.headers.get(CSRF_HEADER_NAME, "")
+        if not (cookie_token and header_token and hmac.compare_digest(cookie_token, header_token)):
+            raise HTTPException(403, "Token CSRF faltante o inválido")
 
     @staticmethod
     def _actor_uuid(actor: Actor) -> str:
@@ -131,8 +184,10 @@ class PostgresBackend:
         return role
 
     def authenticate(self, request: Request) -> Actor:
-        token = self._token(request)
+        token, source = self._token_with_source(request)
         if token is not None:
+            if source == "cookie":
+                self._check_csrf(request)
             with self.Session() as session:
                 user_id = resolve_session(session, token)
                 if user_id is None:
@@ -178,7 +233,29 @@ class PostgresBackend:
                     return Actor(id=uid, rol=raw_role)
         raise HTTPException(401, "Autenticación requerida")
 
-    def login(self, usuario: str, password: str) -> dict[str, Any]:
+    def login(self, usuario: str, password: str, *, client_ip: str = "unknown") -> dict[str, Any]:
+        user_key = f"{client_ip}:{usuario.strip().lower()}"
+        ip_ok, ip_retry = self._login_ip_limiter.check_and_record(client_ip)
+        user_ok, user_retry = (
+            self._login_user_limiter.check_and_record(user_key) if ip_ok else (False, ip_retry)
+        )
+        if not (ip_ok and user_ok):
+            retry_after = max(ip_retry, user_retry, 1)
+            with self.Session() as session:
+                append_event(
+                    session,
+                    tipo="login_bloqueado_rate_limit",
+                    actor_id=usuario.strip()[:80] or "desconocido",
+                    actor_rol="sistema",
+                    datos={"client_ip": client_ip, "retry_after": retry_after},
+                )
+                session.commit()
+            raise HTTPException(
+                429,
+                "Demasiados intentos de inicio de sesión; intenta más tarde",
+                headers={"Retry-After": str(retry_after)},
+            )
+
         with self.Session() as session:
             # Preferencia determinista por nombre de usuario; luego por correo.
             row = session.execute(
@@ -212,6 +289,7 @@ class PostgresBackend:
             uid = str(row["id"])
             role = self._role_for_user(session, uid)
             token, _ = create_session(session, uid)
+            csrf_token = secrets.token_urlsafe(32)
             append_event(
                 session,
                 tipo="inicio_sesion",
@@ -226,6 +304,7 @@ class PostgresBackend:
                 "rol": role,
                 "token": token,
                 "expires_in": int(DEFAULT_TTL.total_seconds()),
+                "csrf_token": csrf_token,
                 # Compatibilidad con frontend/src/App.tsx (role, user_id, username, access_token)
                 "role": role,
                 "user_id": uid,
@@ -523,6 +602,37 @@ class PostgresBackend:
             row = self._load_case(session, case_id)
             self._authorize_case(actor, Accion.VER_EXPEDIENTE, row)
             return self._case_view(session, row, actor.rol)
+
+    def provisional_copy(self, actor: Actor, case_id: str) -> dict[str, Any]:
+        if actor.rol not in ("estudiante", "uar"):
+            raise HTTPException(403, "Rol no autorizado")
+        with self.Session() as session:
+            row = self._load_case(session, case_id)
+            self._authorize_case(actor, Accion.VER_EXPEDIENTE, row)
+            estado = row["estado"]
+            if estado in _POST_LEGALIZATION_STATES:
+                raise HTTPException(
+                    410,
+                    "La copia provisional dejó de estar disponible al recibirse la versión legalizada",
+                )
+            if estado == "DETENIDO":
+                raise HTTPException(
+                    409,
+                    "La copia provisional no está disponible mientras el expediente esté detenido",
+                )
+            return {
+                "case_id": str(row["id"]),
+                "career": row["career"],
+                "state": estado,
+                "watermark": "COPIA PROVISIONAL - NO OFICIAL - SIN LEGALIZACIÓN",
+                "valid_for_official_use": False,
+                "issued_at": datetime.now(timezone.utc).isoformat(),
+            }
+
+    def verify_audit(self, actor: Actor) -> dict[str, Any]:
+        self._authorize(actor, Accion.VERIFICAR_AUDITORIA)
+        with self.Session() as session:
+            return verify_audit_chain(session).as_dict()
 
     def review(self, actor: Actor, case_id: str, stage: str, data: Any) -> dict[str, Any]:
         action = (

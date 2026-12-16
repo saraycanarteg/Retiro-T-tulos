@@ -71,7 +71,7 @@ class MemoryBackend:
             raise HTTPException(422, "Cabeceras de demostración inválidas")
         return Actor(id=user, rol=role)
 
-    def login(self, usuario: str, password: str) -> dict[str, Any]:
+    def login(self, usuario: str, password: str, *, client_ip: str = "unknown") -> dict[str, Any]:
         raise HTTPException(
             501, "El inicio de sesión solo está disponible con PostgreSQL (C6)"
         )
@@ -149,6 +149,42 @@ class MemoryBackend:
     def get_case(self, user: Actor, case_id: str) -> dict[str, Any]:
         with self.store.lock:
             return self._view(self._find(case_id, user), user)
+
+    def provisional_copy(self, user: Actor, case_id: str) -> dict[str, Any]:
+        if user.rol not in ("estudiante", "uar"):
+            raise HTTPException(403, "Rol no autorizado")
+        with self.store.lock:
+            case = self._find(case_id, user)
+            if case.state in (
+                "PENDIENTE_CONFIRMACION_DEMO",
+                "LISTO_PARA_RETIRO",
+                "TURNO_AGENDADO",
+                "PENDIENTE_CONSTANCIA_ENTREGA",
+                "ENTREGADO",
+            ):
+                raise HTTPException(
+                    410,
+                    "La copia provisional dejó de estar disponible al recibirse la versión legalizada",
+                )
+            if case.state == "DETENIDO":
+                raise HTTPException(
+                    409,
+                    "La copia provisional no está disponible mientras el expediente esté detenido",
+                )
+            return {
+                "case_id": case.id,
+                "career": case.career,
+                "state": case.state,
+                "watermark": "COPIA PROVISIONAL - NO OFICIAL - SIN LEGALIZACIÓN",
+                "valid_for_official_use": False,
+                "issued_at": datetime.now(timezone.utc).isoformat(),
+            }
+
+    def verify_audit(self, user: Actor) -> dict[str, Any]:
+        self._require(user, "uar")
+        with self.store.lock:
+            total = sum(len(c.history) for c in self.store.cases.values())
+            return {"valid": True, "total": total, "mode": "memory"}
 
     def review(self, user: Actor, case_id: str, stage: str, data: Any) -> dict[str, Any]:
         self._require(user, "director" if stage == "curricular" else "uar")

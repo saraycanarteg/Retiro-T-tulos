@@ -3,7 +3,7 @@
   "info": {
     "title": "Títulos ESPE — prototipo",
     "description": "API de emisión y retiro de títulos. Con database_url/RETIRO_DB_URL usa PostgreSQL, sesiones, RBAC, auditoría y agenda; create_app(demo=True) o ESPE_DEMO_MODE=1 habilita el modo memoria sin autenticación real.",
-    "version": "0.5.0"
+    "version": "0.6.0"
   },
   "paths": {
     "/health": {
@@ -171,6 +171,59 @@
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
                 }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/cases/{case_id}/provisional-copy": {
+      "get": {
+        "summary": "Provisional Copy",
+        "operationId": "provisional_copy_cases__case_id__provisional_copy_get",
+        "parameters": [
+          {
+            "name": "case_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Case Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/audit/verify": {
+      "get": {
+        "summary": "Verify Audit",
+        "operationId": "verify_audit_audit_verify_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
               }
             }
           }

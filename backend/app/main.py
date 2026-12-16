@@ -21,7 +21,8 @@ from .modules.almacenamiento.storage import DocumentStorage
 from .modules.cripto.profiles import CryptoProfile
 from .modules.cripto.verifier import SignatureBundle
 from .modules.identidad.authz import Actor
-from .pg_backend import COOKIE_NAME, PostgresBackend
+from .modules.identidad.rate_limit import client_ip_from_request
+from .pg_backend import COOKIE_NAME, CSRF_COOKIE_NAME, PostgresBackend
 
 store = Store()
 
@@ -288,6 +289,9 @@ def create_app(
     allow_demo_auth: bool | None = None,
     storage: DocumentStorage | None = None,
     require_pki: bool | None = None,
+    login_rate_limit: int | None = None,
+    login_rate_window: int | None = None,
+    trusted_proxy: bool | None = None,
 ):
     effective_url: str | None
     if demo is True:
@@ -323,13 +327,16 @@ def create_app(
             allow_demo_auth=allow_demo_auth,
             storage=storage,
             require_pki=require_pki,
+            login_rate_limit=login_rate_limit,
+            login_rate_window=login_rate_window,
+            trusted_proxy=trusted_proxy,
         )
         if demo is False
         else MemoryBackend(store, storage=storage, require_pki=require_pki)
     )
     application = FastAPI(
         title="Títulos ESPE — prototipo",
-        version="0.5.0",
+        version="0.6.0",
         description=(
             "API de emisión y retiro de títulos. Con database_url/RETIRO_DB_URL usa "
             "PostgreSQL, sesiones, RBAC, auditoría y agenda; create_app(demo=True) "
@@ -348,27 +355,49 @@ def create_app(
         return backend.health()
 
     @application.post("/auth/login")
-    def login(data: LoginRequest, response: Response):
-        result = backend.login(data.usuario, data.password)
+    def login(data: LoginRequest, request: FastAPIRequest, response: Response):
+        client_ip = client_ip_from_request(
+            request, trusted_proxy=getattr(backend, "trusted_proxy", False)
+        )
+        result = backend.login(data.usuario, data.password, client_ip=client_ip)
+        secure = _cookie_secure()
         response.set_cookie(
             key=COOKIE_NAME,
             value=result["token"],
             httponly=True,
-            secure=_cookie_secure(),
+            secure=secure,
             samesite="lax",
             max_age=result["expires_in"],
             path="/",
         )
+        if "csrf_token" in result:
+            response.set_cookie(
+                key=CSRF_COOKIE_NAME,
+                value=result["csrf_token"],
+                httponly=False,
+                secure=secure,
+                samesite="lax",
+                max_age=result["expires_in"],
+                path="/",
+            )
         return result
 
     @application.post("/auth/logout")
     def logout(request: FastAPIRequest, response: Response):
         result = backend.logout(request)
+        secure = _cookie_secure()
         response.delete_cookie(
             COOKIE_NAME,
             path="/",
-            secure=_cookie_secure(),
+            secure=secure,
             httponly=True,
+            samesite="lax",
+        )
+        response.delete_cookie(
+            CSRF_COOKIE_NAME,
+            path="/",
+            secure=secure,
+            httponly=False,
             samesite="lax",
         )
         return result
@@ -388,6 +417,16 @@ def create_app(
     @application.get("/cases/{case_id}")
     def get_case(case_id: str, user: Current):
         return backend.get_case(user, case_id)
+
+    @application.get("/cases/{case_id}/provisional-copy")
+    def provisional_copy(case_id: str, response: Response, user: Current):
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Pragma"] = "no-cache"
+        return backend.provisional_copy(user, case_id)
+
+    @application.get("/audit/verify")
+    def verify_audit(user: Current):
+        return backend.verify_audit(user)
 
     @application.post("/cases/{case_id}/review/{stage}")
     def review(
