@@ -38,7 +38,7 @@ export function ReasonForm({ label, submitLabel, placeholder, busy, onSubmit, on
   return <form className="stack-form" onSubmit={e => { e.preventDefault(); if (reason.trim()) onSubmit(reason.trim()); }}>
     <label className="field-label" htmlFor={id}>{label} <span className="required">Obligatorio</span></label>
     <textarea id={id} className="form-control" rows={3} maxLength={500} required autoFocus value={reason} onChange={e => setReason(e.target.value)} placeholder={placeholder}/>
-    <div className="modal-actions"><button type="button" className="button button-outline" onClick={onCancel}>Cancelar</button><button className="button button-primary" disabled={busy || !reason.trim()}>{submitLabel}</button></div>
+    <div className="modal-actions"><button type="button" className="button button-outline" onClick={onCancel}>Cancelar</button><button type="submit" className="button button-primary" disabled={busy || !reason.trim()}>{submitLabel}</button></div>
   </form>;
 }
 
@@ -48,7 +48,7 @@ export function BookingForm({ slots, current, busy, onSubmit }: { slots: Slot[];
   const [slotId, setSlotId] = useState('');
   const [reason, setReason] = useState('');
   const [site, setSite] = useState('');
-  const sites = [...new Set(slots.map(s => s.site))].sort();
+  const sites = [...new Set(slots.map(s => s.site))].sort((a, b) => a.localeCompare(b, 'es'));
   const visible = site ? slots.filter(s => s.site === site) : slots;
   const selected = visible.find(s => s.id === slotId);
   const submit = (event: FormEvent) => { event.preventDefault(); if (selected && (!current || reason.trim())) onSubmit(selected.id, reason.trim()); };
@@ -59,7 +59,7 @@ export function BookingForm({ slots, current, busy, onSubmit }: { slots: Slot[];
       <label key={s.id} className={`slot-option ${s.id === slotId ? 'selected' : ''}`}><input type="radio" name={`${id}-slot`} value={s.id} checked={s.id === slotId} onChange={() => setSlotId(s.id)}/><span><strong>{prettyTime(s.starts_at)}</strong><small>{s.site} · {s.duration_minutes} min</small></span></label>)}</div></fieldset>)}</div>
     {current && <><label className="field-label spaced" htmlFor={`${id}-reason`}>Motivo del cambio <span className="required">Obligatorio</span></label><textarea id={`${id}-reason`} className="form-control" rows={3} maxLength={500} required value={reason} onChange={e => setReason(e.target.value)} placeholder="Indica por qué se necesita cambiar el turno"/></>}
     <div className="info-panel"><strong>Antes de asistir</strong><p>{PERSONAL_MESSAGE}</p><p>{FAMILY_MESSAGE}</p></div>
-    <div className="modal-actions"><button className="button button-primary" disabled={busy || !selected || (current && !reason.trim())}>{current ? 'Confirmar cambio' : 'Confirmar turno'} <ArrowRight size={16}/></button></div>
+    <div className="modal-actions"><button type="submit" className="button button-primary" disabled={busy || !selected || (current && !reason.trim())}>{current ? 'Confirmar cambio' : 'Confirmar turno'} <ArrowRight size={16}/></button></div>
   </form>;
 }
 

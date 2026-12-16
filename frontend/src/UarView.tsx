@@ -58,7 +58,7 @@ function AssignDirector({ data, busy, call, run }: PanelProps) {
   const [director, setDirector] = useState('');
   return <form className="stack-form" onSubmit={e => { e.preventDefault(); void run(data, () => call(`/careers/${encodeURIComponent(data.career)}/director`, { director_id: director.trim() }, 'PUT'), `Director asignado a ${data.career}.`); }}>
     <p className="detail-note">En espera de la revisión curricular. Si la carrera no tiene director, asígnalo aquí.</p>
-    <label className="field-label" htmlFor={id}>Identificador del director</label><div className="inline-field"><input id={id} className="form-control" value={director} onChange={e => setDirector(e.target.value)} placeholder="Lo ve el director al iniciar sesión" required/><button className="button button-outline" disabled={busy || !director.trim()}>Asignar a la carrera</button></div>
+    <label className="field-label" htmlFor={id}>Identificador del director</label><div className="inline-field"><input id={id} className="form-control" value={director} onChange={e => setDirector(e.target.value)} placeholder="Lo ve el director al iniciar sesión" required/><button type="submit" className="button button-outline" disabled={busy || !director.trim()}>Asignar a la carrera</button></div>
   </form>;
 }
 
@@ -85,7 +85,7 @@ function DeliveryForm({ data, busy, call, run }: PanelProps) {
       <label><input type="checkbox" checked={identity} onChange={e => setIdentity(e.target.checked)}/> {recipient === 'estudiante' ? 'Cotejé la cédula original del estudiante.' : 'Cotejé la identidad del familiar.'}</label>
       {recipient === 'familiar' && <label><input type="checkbox" checked={authorization} onChange={e => setAuthorization(e.target.checked)}/> Revisé la autorización firmada y las copias de las cédulas del estudiante y del familiar.</label>}
     </div>}
-    {recipient && <div className="uar-actions"><button type="button" className="button button-outline" disabled={busy} onClick={() => setRejecting(true)}>No se puede entregar</button><button className="button button-primary" disabled={busy || !ready}><Check size={16}/> Registrar entrega</button></div>}
+    {recipient && <div className="uar-actions"><button type="button" className="button button-outline" disabled={busy} onClick={() => setRejecting(true)}>No se puede entregar</button><button type="submit" className="button button-primary" disabled={busy || !ready}><Check size={16}/> Registrar entrega</button></div>}
   </form>;
 }
 
@@ -93,7 +93,7 @@ function CertificateUpload({ data, busy, call, run }: PanelProps) {
   const id = useId();
   const [file, setFile] = useState<File | null>(null);
   return <form className="upload-inline" onSubmit={e => { e.preventDefault(); if (file) void run(data, async () => call(`/cases/${data.id}/delivery-certificate`, { content_base64: await pdfToBase64(file), file_name: file.name, media_type: 'application/pdf' }), 'Constancia registrada y entrega completada.'); }}>
-    <label className="field-label" htmlFor={id}>Constancia de entrega en PDF</label><input id={id} type="file" accept="application/pdf,.pdf" onChange={e => setFile(e.target.files?.[0] ?? null)}/><button className="button button-primary" disabled={busy || !file}>Cargar constancia <ArrowDownToLine size={15}/></button>
+    <label className="field-label" htmlFor={id}>Constancia de entrega en PDF</label><input id={id} type="file" accept="application/pdf,.pdf" onChange={e => setFile(e.target.files?.[0] ?? null)}/><button type="submit" className="button button-primary" disabled={busy || !file}>Cargar constancia <ArrowDownToLine size={15}/></button>
     <p className="upload-note">Acta o comprobante de entrega firmado, máximo 3 MB. No adjuntes copias de cédulas.</p>
   </form>;
 }
