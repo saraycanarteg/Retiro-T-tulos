@@ -20,11 +20,15 @@ certifi==2026.11.20
     #   httpcore
     #   httpx
 cffi==2.1.1
-    # via argon2-cffi-bindings
+    # via
+    #   argon2-cffi-bindings
+    #   cryptography
 click==8.5.1
     # via uvicorn
 colorama==0.4.6
     # via pytest
+cryptography==46.0.7
+    # via -r requirements.txt
 fastapi==0.168.1
     # via -r requirements.txt
 h11==0.16.0

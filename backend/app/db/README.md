@@ -1,10 +1,10 @@
-# Capa PostgreSQL, autorización, auditoría y agenda — C1 + C2 + C3 (Carlos)
+# Capa PostgreSQL, autorización, auditoría, agenda y respaldos — C1–C4 (Carlos)
 
 Esquema relacional, política RBAC, bitácora hash-encadenada, roles de mínimo
-privilegio y agenda/calendario versionado, alineados con el contrato vigente de
-`backend/app/main.py` y con `Documentos/planv1.0.0.md`. Todavía **no** sustituye al
-`Store` en memoria ni a las cabeceras demo de la API: esa integración corresponde
-a C6 (Alexander + Carlos).
+privilegio, agenda/calendario versionado y respaldo cifrado con restauración
+verificada, alineados con el contrato vigente de `backend/app/main.py` y con
+`Documentos/planv1.0.0.md`. Todavía **no** sustituye al `Store` en memoria ni a
+las cabeceras demo de la API: esa integración corresponde a C6 (Alexander + Carlos).
 
 ## Qué incluye
 
@@ -26,6 +26,9 @@ a C6 (Alexander + Carlos).
   feriados nacionales/locales/de sede, cierres y `es_dia_habil`.
 - `backend/app/modules/agenda/reservas.py`: `crear_cupo`, `listar_cupos_disponibles`
   y `reservar_cupo` (reserva/reagendamiento atómico con `FOR UPDATE`).
+- `backend/app/db/backup.py` + `scripts/db/backup_restore.py`: respaldo cifrado
+  AES-256-GCM (clave Scrypt), restauración con `pg_restore` y simulacro completo en
+  base aislada con comparación por tabla y verificación de la cadena de auditoría.
 - `backend/alembic/`: configuración y migraciones `0001_initial_schema`,
   `0002_sesiones` y `0003_calendario`.
 - `backend/tests/db/`, `backend/tests/identidad/`, `backend/tests/auditoria/`,
@@ -187,6 +190,58 @@ python scripts/db/verificar_roles.py
 - `reservar_cupo` no hace commit; C6 lo llamará dentro de la misma transacción que
   el evento de auditoría.
 
+## C4 — respaldo cifrado y restauración aislada
+
+### Formato y seguridad
+
+- Archivo `.rtb` (`RTB1`): `magic(4) || salt(16) || nonce(12) || ciphertext||tag`.
+- Cifrado **AES-256-GCM**; clave derivada de la frase de respaldo con **Scrypt**
+  (`n=2^14, r=8, p=1`, 32 bytes). El header completo es AAD: alterar magic, salt,
+  nonce o ciphertext invalida la autenticación. Frase mínima: 12 caracteres.
+- La frase se lee de `ESPE_BACKUP_PASSPHRASE`; nunca se pasa por argumento ni se
+  escribe en logs. Los archivos `.rtb` y `backups/` están en `.gitignore`.
+- Los volcados en claro se crean solo en un directorio temporal con permisos
+  restringidos y se eliminan inmediatamente después de cifrar/restaurar (incluso
+  con `--keep-artifacts`, solo queda el `.rtb`).
+
+### Volcado y restauración
+
+- `dump_database`: `pg_dump --format=custom --no-owner --no-privileges`; usa
+  binarios locales `pg_dump`/`pg_restore` si existen; si no, Docker
+  (`postgres:16-alpine`, `--network host` para bases locales). La contraseña se
+  pasa por `PGPASSWORD`, no en la línea de comandos.
+- `restore_database`: `pg_restore --no-owner --no-privileges --exit-on-error` en
+  una base nueva/aislada.
+- `snapshot_database`: huella determinista por tabla (filas ordenadas por PK,
+  timestamps normalizados a UTC, JSON canónico, SHA-256 por tabla) + conteo total.
+- `compare_snapshots`: compara origen vs. restaurada por tabla.
+- `run_restore_drill`: respaldo → cifrado → descifrado → creación de base aislada
+  (`DROP DATABASE IF EXISTS ... WITH (FORCE)` / `CREATE DATABASE ... TEMPLATE
+  template0`) → restauración → snapshot → comparación → `verify_audit_chain` →
+  limpieza de base y temporales. `keep_artifacts=True` conserva solo el `.rtb`.
+
+### CLI
+
+```bash
+export ESPE_BACKUP_PASSPHRASE='frase-de-respaldo-segura-2026'
+export DATABASE_BACKUP_URL='postgresql+psycopg://retiro:retiro@127.0.0.1:55433/retiro_test'
+
+# Respaldo cifrado
+python scripts/db/backup_restore.py backup --output backups/retiro.rtb
+
+# Simulacro completo en base aislada
+python scripts/db/backup_restore.py drill
+
+# Restaurar un .rtb en una base existente (previamente creada)
+python scripts/db/backup_restore.py restore \
+  --backup backups/retiro.rtb \
+  --target-url postgresql+psycopg://retiro:retiro@127.0.0.1:55433/retiro_restaurada
+```
+
+`--docker` fuerza el uso de contenedores; sin él se usan los binarios locales si
+están disponibles. En el simulacro, el resultado `ok` exige comparación exacta y
+cadena de auditoría válida en la base restaurada.
+
 ## Cómo ejecutar migraciones y pruebas
 
 Base de datos desechable con Docker (puerto de ejemplo `55433`):
@@ -212,10 +267,11 @@ TEST_DATABASE_URL='postgresql+psycopg://retiro:retiro@127.0.0.1:55433/retiro_tes
   uv run --with-requirements requirements.txt pytest -q
 ```
 
-Pruebas C1 + C2 + C3 (con base): `43 passed` (7 esquema, 5 autorización,
-3 contraseñas, 6 auditoría, 4 roles de BD, 2 sesiones, 9 agenda/calendario,
-7 API en memoria). Sin `TEST_DATABASE_URL`, las pruebas que requieren PostgreSQL
-se omiten y la suite de Alexander sigue funcionando: `15 passed, 28 skipped`.
+Pruebas C1–C4 (con base): `49 passed` (7 esquema, 5 autorización, 3 contraseñas,
+6 auditoría, 4 roles de BD, 2 sesiones, 9 agenda/calendario, 4 cifrado/comparación,
+2 simulacro de restauración, 7 API en memoria). Sin `TEST_DATABASE_URL`, las
+pruebas que requieren PostgreSQL se omiten y la suite de Alexander sigue
+funcionando: `19 passed, 30 skipped`.
 
 ## Decisiones y pendientes para C6 (integración)
 
@@ -235,8 +291,11 @@ se omiten y la suite de Alexander sigue funcionando: `15 passed, 28 skipped`.
   `es_dia_habil`/`listar_cupos_disponibles`/`reservar_cupo` en C6. El endpoint
   `/calendar/closures` puede seguir escribiendo `agenda.cierres` o migrarse a
   `feriados` con ámbito sede.
-- **C4 (respaldo/restauración)**: pendiente; se hará sobre la base migrada con
-  `pg_dump`/`pg_restore` en una base aislada y comparación de registros.
+- **C4 (respaldo/restauración)**: implementado y verificado con Docker; en el
+  entorno Windows del equipo conviene instalar los binarios cliente de PostgreSQL
+  16 o usar Docker Desktop (el fallback `--network host` está pensado para Linux).
+  Las copias de seguridad reales deben programarse fuera del repo y con una frase
+  custodiada (gestor de secretos/KMS); el `.rtb` no debe versionarse.
 - **Auditoría RFC 8785**: la serialización canónica actual es JSON determinista
   (claves ordenadas, sin espacios). La integración con el verificador externo
   (Stiven) puede sustituirla por JCS RFC 8785 sin cambiar la tabla.
