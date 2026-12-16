@@ -1,0 +1,14 @@
+# Required reviewers; GitHub only enforces this after branch rules require code-owner review.
+/.github/workflows/** @saraycanarteg @Sebaslv1503
+/.github/CODEOWNERS @saraycanarteg @Sebaslv1503
+/.gitleaks.toml @saraycanarteg @Sebaslv1503
+/.gitleaksignore @saraycanarteg @Sebaslv1503
+/scripts/devsecops/** @saraycanarteg @Sebaslv1503
+/.semgrepignore @saraycanarteg @Sebaslv1503
+/.trivyignore* @saraycanarteg @Sebaslv1503
+/trivy.yaml @saraycanarteg @Sebaslv1503
+/trivy-secret.yaml @saraycanarteg @Sebaslv1503
+/.npmrc @saraycanarteg @Sebaslv1503
+/backend/requirements*.txt @saraycanarteg @Sebaslv1503
+/frontend/package.json @saraycanarteg @Sebaslv1503
+/frontend/package-lock.json @saraycanarteg @Sebaslv1503
