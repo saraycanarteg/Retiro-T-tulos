@@ -2,14 +2,23 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import io
 import json
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from prepare_trusted_policy import INTEGRITY_MANIFEST, TRUSTED_FILES, materialize_trusted_policy
+from prepare_trusted_policy import (
+    INTEGRITY_MANIFEST,
+    TRUSTED_FILES,
+    main,
+    materialize_trusted_policy,
+    resolve_base_commit,
+)
 
 
 SOURCE_ROOT = Path(__file__).resolve().parents[2]
@@ -75,8 +84,9 @@ class TrustedPolicyTests(unittest.TestCase):
             target.write_text("PR policy must not be used\n", encoding="utf-8")
             self.git(root, "add", ".")
             self.git(root, "commit", "-qm", "incomplete base")
+            base = self.git(root, "rev-parse", "HEAD")
             with self.assertRaises(subprocess.CalledProcessError):
-                materialize_trusted_policy("HEAD", Path(temporary) / "out", root)
+                materialize_trusted_policy(base, Path(temporary) / "out", root)
 
     def test_hash_mismatch_in_policy_fails_closed(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -148,6 +158,101 @@ class TrustedPolicyTests(unittest.TestCase):
             base, _ = self.create_trusted_commit(root)
             with self.assertRaisesRegex(ValueError, "outside the checked-out repository"):
                 materialize_trusted_policy(base, root / "trusted-out", root)
+
+    # --- command argument injection through BASE_SHA ----------------------
+
+    MALICIOUS_BASE_SHAS = (
+        "--output=/tmp/pwned",
+        "-c",
+        "--upload-pack=touch /tmp/pwned",
+        "--exec-path=/tmp",
+        "-" + "a" * 40,
+        "HEAD",
+        "HEAD~1",
+        "main",
+        "refs/heads/main",
+        "a" * 39,
+        "a" * 41,
+        "A" * 40,
+        "a" * 40 + "\n",
+        "a" * 40 + " --all",
+        "a" * 40 + ":.gitleaks.toml",
+        "g" * 40,
+    )
+
+    def test_malicious_base_sha_is_rejected_before_running_git(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "repo"
+            root.mkdir()
+            for candidate in self.MALICIOUS_BASE_SHAS:
+                with self.subTest(candidate=candidate), \
+                        patch("prepare_trusted_policy.subprocess.run") as run:
+                    with self.assertRaisesRegex(ValueError, "full lowercase hexadecimal commit SHA"):
+                        materialize_trusted_policy(candidate, Path(temporary) / "out", root)
+                    run.assert_not_called()
+                    self.assertFalse((Path(temporary) / "out").exists())
+
+    def test_resolve_base_commit_rejects_option_like_value(self) -> None:
+        with patch("prepare_trusted_policy.subprocess.run") as run:
+            with self.assertRaises(ValueError):
+                resolve_base_commit("--version", Path.cwd())
+            run.assert_not_called()
+
+    def test_main_fails_closed_for_malicious_base_sha(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary, \
+                patch("sys.argv", ["prepare_trusted_policy.py", "--output=/tmp/pwned", str(Path(temporary) / "out")]), \
+                patch("prepare_trusted_policy.subprocess.run") as run, \
+                contextlib.redirect_stderr(io.StringIO()) as errors:
+            self.assertEqual(main(), 2)
+            run.assert_not_called()
+        self.assertIn("FAIL CLOSED", errors.getvalue())
+
+    def test_main_rejects_wrong_argument_count(self) -> None:
+        with patch("sys.argv", ["prepare_trusted_policy.py", "a" * 40]), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(main(), 2)
+
+    def test_full_sha_is_accepted(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "repo"
+            base, _ = self.create_trusted_commit(root)
+            self.assertRegex(base, r"^[0-9a-f]{40}$")
+            self.assertEqual(resolve_base_commit(base, root), base)
+
+    def test_empty_or_zero_base_sha_uses_parent_commit(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "repo"
+            base, trusted = self.create_trusted_commit(root)
+            (root / "unrelated.txt").write_text("next commit\n", encoding="utf-8")
+            self.git(root, "add", "unrelated.txt")
+            self.git(root, "commit", "-qm", "next commit")
+            for candidate in ("", "0" * 40):
+                with self.subTest(candidate=candidate):
+                    output = Path(temporary) / f"out-{len(candidate)}"
+                    materialize_trusted_policy(candidate, output, root)
+                    self.assertEqual((output / "source-commit.txt").read_text().strip(), base)
+                    self.assertEqual((output / ".gitleaks.toml").read_bytes(), trusted[".gitleaks.toml"])
+
+    def test_non_utf8_manifest_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "repo"
+            self.create_trusted_commit(root)
+            (root / INTEGRITY_MANIFEST).write_bytes(b"\xff\xfe{")
+            self.git(root, "add", INTEGRITY_MANIFEST)
+            self.git(root, "commit", "-qm", "binary manifest")
+            invalid_base = self.git(root, "rev-parse", "HEAD")
+            with self.assertRaisesRegex(ValueError, "manifest is invalid JSON"):
+                materialize_trusted_policy(invalid_base, Path(temporary) / "out", root)
+
+    def test_non_empty_output_directory_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "repo"
+            base, _ = self.create_trusted_commit(root)
+            output = Path(temporary) / "out"
+            output.mkdir()
+            (output / "planted.json").write_text("{}", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "must be empty"):
+                materialize_trusted_policy(base, output, root)
 
 
 if __name__ == "__main__":
