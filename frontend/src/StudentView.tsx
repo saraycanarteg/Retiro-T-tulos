@@ -1,0 +1,55 @@
+import { Activity, ArrowRight, CalendarDays, Check, Clock3, FileCheck2, FileText, GraduationCap, Plus } from 'lucide-react';
+import type { Call } from './api';
+import { canBook, type CaseData, guideFor, prettyDate, progressOf, type Provisional, type Slot, stateName, steps } from './domain';
+import { type Act, AppointmentCard, BookingForm, Metric, WithdrawalInfo } from './shared';
+
+type Props = { page: string; cases: CaseData[]; caseData: CaseData | null; slots: Slot[]; busy: boolean; act: Act; call: Call; selectCase: (id: string) => void; setPage: (page: string) => void; openRequest: () => void; openProvisional: () => void };
+
+export function StudentView({ page, cases, caseData, slots, busy, act, call, selectCase, setPage, openRequest, openProvisional }: Props) {
+  if (!caseData) return <section className="card summary-card"><div className="empty-state"><div className="empty-icon"><FileText size={23}/></div><strong>Aún no tienes solicitudes registradas</strong><p>Crea una nueva solicitud para iniciar tu trámite de emisión y retiro de título.</p><button className="button button-primary" onClick={openRequest}><Plus size={16}/> Nueva solicitud</button></div></section>;
+
+  const guide = guideFor(caseData.state);
+  const progress = progressOf(caseData.state);
+  const bookable = canBook(caseData.state);
+  const selector = cases.length > 1 && <div className="case-picker"><label className="field-label" htmlFor="case-picker">Solicitud</label><select id="case-picker" className="form-control" value={caseData.id} onChange={e => selectCase(e.target.value)}>{cases.map(c => <option key={c.id} value={c.id}>{c.career} · {stateName(c.state)}</option>)}</select></div>;
+  const resubmit = () => act(async () => { await call(`/cases/${caseData.id}/resubmit`, {}); return caseData.id; }, 'Tu solicitud fue reenviada a revisión.');
+  const book = (slotId: string, reason: string) => act(async () => { await call(`/cases/${caseData.id}/appointment`, { slot_id: slotId, reason }); return caseData.id; }, caseData.appointment ? 'Tu turno fue reagendado.' : 'Tu turno quedó agendado.');
+  const impediment = caseData.state === 'DETENIDO' && <div className="alert error-alert impediment"><Activity size={18}/><div><strong>Motivo del impedimento</strong><p>{caseData.reason || 'Contacta a la UAR para conocer el detalle.'}</p></div><button className="button button-primary" disabled={busy} onClick={() => void resubmit()}>Ya lo corregí, reenviar</button></div>;
+  const provisional = caseData.state === 'EN_LEGALIZACION' && <section className="card provisional-banner"><span className="provisional-icon"><FileCheck2 size={19}/></span><div><strong>Copia provisional disponible</strong><p>Consulta el documento informativo mientras se completa la legalización.</p></div><button className="button button-outline" onClick={openProvisional}>Ver copia provisional <ArrowRight size={15}/></button></section>;
+
+  if (page === 'Agendar retiro') return <>{selector}<div className="schedule-grid"><section className="card calendar-card">
+    <div className="section-heading"><div><h2>{caseData.appointment ? 'Tu turno' : 'Turnos disponibles'}</h2><p>{caseData.career}</p></div></div>
+    {bookable ? <><AppointmentCard data={caseData}/>{caseData.appointment && <h3 className="subheading">Reagendar</h3>}<BookingForm key={caseData.appointment ?? 'nuevo'} slots={slots} current={Boolean(caseData.appointment)} busy={busy} onSubmit={(slotId, reason) => void book(slotId, reason)}/></>
+      : <div className="empty-state"><div className="empty-icon"><CalendarDays size={23}/></div><strong>{caseData.state === 'ENTREGADO' || caseData.state === 'PENDIENTE_CONSTANCIA_ENTREGA' ? 'Este título ya fue retirado' : 'Todavía no puedes agendar'}</strong><p>{guide.message}</p></div>}
+  </section><WithdrawalInfo/></div></>;
+
+  if (page === 'Mi solicitud') return <>{selector}{impediment}<div className="detail-top"><CaseSummary data={caseData}/></div>{provisional}<div className="dashboard-grid">
+    <section className="card progress-card"><div className="section-heading"><div><h2>Etapas del trámite</h2><p>Consulta el avance de tu solicitud.</p></div></div><div className="vertical-timeline">{steps.map((s, i) => <div className={`timeline-item ${i < progress ? 'done' : i === progress ? 'current' : ''}`} key={s}><span className="timeline-dot">{i < progress ? <Check size={13}/> : null}</span><div><strong>{s}</strong><p>{i < progress ? 'Completado' : i === progress ? stateName(caseData.state) : 'Pendiente'}</p></div></div>)}</div></section>
+    <WithdrawalInfo/>
+    {caseData.state === 'TURNO_AGENDADO' && <div className="card detail-actions"><AppointmentCard data={caseData}/><button className="button button-outline" onClick={() => setPage('Agendar retiro')}>Reagendar turno</button></div>}
+  </div></>;
+
+  const action = caseData.state === 'LISTO_PARA_RETIRO' ? { label: 'Agendar un turno', page: 'Agendar retiro' } : caseData.state === 'TURNO_AGENDADO' ? { label: 'Ver mi turno', page: 'Agendar retiro' } : { label: 'Ver mi solicitud', page: 'Mi solicitud' };
+  return <>{selector}{impediment}
+    <div className="metric-grid"><Metric icon={<FileText size={19}/>} label="Estado de solicitud" value={stateName(caseData.state)} tone="blue"/><Metric icon={<CalendarDays size={19}/>} label="Fecha de solicitud" value={prettyDate(caseData.created_at)} tone="green"/><Metric icon={<Clock3 size={19}/>} label="Siguiente paso" value={guide.next} tone="yellow"/></div>
+    <div className="dashboard-grid"><section className="card progress-card"><div className="section-heading"><div><div className="card-kicker">TU TRÁMITE</div><h2>Avance de solicitud</h2></div><button className="text-button" onClick={() => setPage('Mi solicitud')}>Ver detalles <ArrowRight size={15}/></button></div>
+      <div className="progress-line" role="img" aria-label={`${Math.min(progress, steps.length)} de ${steps.length} etapas completadas`}>{steps.map((s, i) => <div className={`progress-step ${i < progress ? 'done' : i === progress ? 'current' : ''}`} key={s}><div className="step-dot">{i < progress ? <Check size={14}/> : i + 1}</div><span>{s}</span></div>)}</div>
+      <div className="status-note"><span className="status-dot"/><div><strong>{stateName(caseData.state)}</strong><p>{guide.message}</p></div></div></section>
+      <section className="card next-card"><div className="card-kicker">SIGUIENTE PASO</div><div className="next-icon"><CalendarDays size={23}/></div><h2>{guide.next}</h2>{caseData.appointment ? <AppointmentCard data={caseData}/> : <p>{guide.message}</p>}<button className="button button-primary full-width" onClick={() => setPage(action.page)}>{action.label} <ArrowRight size={16}/></button></section></div>
+    <CaseSummary data={caseData}/>{provisional}
+  </>;
+}
+
+function CaseSummary({ data }: { data: CaseData }) {
+  return <section className="card summary-card"><div className="section-heading"><div><h2>Resumen de tu solicitud</h2><p>Información principal de tu expediente.</p></div><span className="case-id">{data.id}</span></div><div className="summary-fields"><div><span>Carrera</span><strong>{data.career}</strong></div><div><span>Estado actual</span><strong><span className="inline-status"/>{stateName(data.state)}</strong></div><div><span>Última actualización</span><strong>{prettyDate(data.updated_at ?? data.created_at)}</strong></div></div></section>;
+}
+
+/** La marca se repite sobre el documento y en cada hoja impresa (R-10). */
+export function ProvisionalCopy({ data, onClose }: { data: Provisional | null; onClose: () => void }) {
+  if (!data) return <p className="field-hint" role="status">Consultando la copia provisional…</p>;
+  return <>
+    <div className="provisional-paper"><div className="provisional-marks" aria-hidden="true">{Array.from({ length: 6 }, (_, i) => <span key={i}>{data.watermark}</span>)}</div><div className="provisional-stamp">{data.watermark}</div><GraduationCap size={28}/><strong>Documento provisional</strong><span>Copia informativa del título</span><b>{data.career}</b><small>Consultada: {prettyDate(data.issued_at)} · No válido para trámites oficiales</small></div>
+    <p className="field-hint">Dejará de estar disponible cuando se reciba la versión legalizada.</p>
+    <div className="modal-actions"><button className="button button-outline" onClick={() => window.print()}>Imprimir con marca</button><button className="button button-primary" onClick={onClose}>Entendido</button></div>
+  </>;
+}

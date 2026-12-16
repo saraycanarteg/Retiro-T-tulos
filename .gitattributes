@@ -1,0 +1,2 @@
+# Los scripts se montan en contenedores Linux: con CRLF (checkout en Windows) sh no los ejecuta.
+*.sh text eol=lf

@@ -200,6 +200,9 @@ jobs:
       - name: Instalar dependencias del lockfile sin scripts de instalación
         working-directory: frontend
         run: npm ci --ignore-scripts
+      - name: Pruebas de interfaz (Vitest)
+        working-directory: frontend
+        run: npm test
       - name: Typecheck y build de Vite
         working-directory: frontend
         run: npm run build
