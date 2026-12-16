@@ -65,7 +65,7 @@ Fijar versiones compatibles en archivos de dependencias al iniciar. Network Note
 | V1    | Definir contrato del verificador y perfiles de prueba                     | Comparar hash de archivo original y alterado                  | Resultado determinista y discrepancia detectada                  |
 | V2    | Implementar verificación de firma y confianza con certificados de prueba | Firma alterada, emisor desconocido y certificado inválido    | Rechazo o pendiente explícito; jamás validación silenciosa    |
 | V3    | Integrar perfiles versionados con Alexander                               | Cambiar perfil permitido y solicitar uno desconocido          | Flujo conserva contrato; perfil no permitido se rechaza          |
-| V4    | Consolidar evidencias de la matriz                                        | Ejecutar pruebas de integridad, privacidad y bloqueo de aviso | Evidencias reproducibles por riesgo y fallos críticos resueltos |
+| V4    | Consolidar evidencias de la matriz en [evidencias_verificacion_y_agilidad.md](./evidencias_verificacion_y_agilidad.md) | Ejecutar pruebas de integridad, firma, revocación y perfiles; registrar también las pruebas pendientes | Evidencia reproducible asociada a R-07, R-08, R-09, R-29 y R-30; límites y pendientes explícitos |
 
 ### Lazo — Red y pruebas de integración
 
@@ -221,16 +221,10 @@ Después de completar un retiro por representante, la UAR tendrá una acción pa
 
 ### Evidencia criptográfica de Stiven
 
-- Contrato versionado en `backend/app/modules/criptografia/verificacion.py`.
-- Perfiles disponibles: `sha256-v1` para integridad y `demo-pades-v1` para
-  pruebas explícitas de firma, emisor y certificado.
-- Estados de resultado: `VALIDA`, `FALLIDA`, `PENDIENTE` y
-  `PENDIENTE_REVOCACION`; nunca se considera válido un perfil desconocido.
-- Endpoints reproducibles: `GET /crypto/profiles` y `POST /crypto/verify`.
-- Comando de evidencia:
-  `cd backend && python -m pytest tests/criptografia/test_verificacion.py tests/test_api.py -q`
-- Resultado esperado: hash original válido, archivo alterado rechazado, firma
-  alterada rechazada, emisor desconocido pendiente y perfil desconocido rechazado.
+- La evidencia consolidada, trazabilidad por riesgo/control, comando y
+  pendientes está en [evidencias_verificacion_y_agilidad.md](./evidencias_verificacion_y_agilidad.md).
+- La verificación X.509/OCSP/CRL y las pruebas de agilidad usan CA sintéticas;
+  su ejecución integrada con PostgreSQL requiere `TEST_DATABASE_URL`.
 
 ## 10. Entregables
 
@@ -238,6 +232,7 @@ Después de completar un retiro por representante, la UAR tendrá una acción pa
 - Instrucciones de instalación, configuración y ejecución.
 - Diagramas de flujo, estados, arquitectura y red, con fuentes editables disponibles.
 - Matriz de riesgos con controles, responsables y evidencias de pruebas.
+- [Evidencias de verificación y agilidad criptográfica de Stiven](./evidencias_verificacion_y_agilidad.md), trazadas por riesgo, control y tratamiento.
 - Informe de pruebas y limitaciones del prototipo.
 - Diapositivas y ZIP con programa y presentación.
 
