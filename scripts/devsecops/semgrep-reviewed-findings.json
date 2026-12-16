@@ -1,0 +1,33 @@
+{
+  "policy": "Only the exact reviewed finding at a matching file, line, rule, and source-context hash is advisory. Semgrep JSON retains every finding; any new or changed ERROR finding blocks.",
+  "findings": [
+    {
+      "path": "backend/app/db/backup.py",
+      "line": 177,
+      "rule_id": "python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text",
+      "context_sha256": "23e33a78e85ad15bb70ba8cfd57d4db83bbd77c5640065d9dc7a64b10104163b",
+      "reason": "Advisory: schema/table identifiers come from SQLAlchemy inspection and are validated/quoted by _qident; query uses database metadata rather than request values."
+    },
+    {
+      "path": "backend/app/modules/agenda/reservas.py",
+      "line": 132,
+      "rule_id": "python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text",
+      "context_sha256": "aff9d11eeaec47d2af20b8d6ce14f1492be78d5bfe41eb6db5bca98111b321a4",
+      "reason": "Advisory: the composed filters are fixed SQL fragments; user values use named bound parameters."
+    },
+    {
+      "path": "backend/app/pg_backend.py",
+      "line": 100,
+      "rule_id": "python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text",
+      "context_sha256": "93b2fe63dc4dba4e927e997e155008d238d13b791274b82683454db083ffe6e6",
+      "reason": "Advisory: the interpolated role ordering is a module constant; the user identifier uses a bound parameter."
+    },
+    {
+      "path": "backend/app/pg_backend.py",
+      "line": 261,
+      "rule_id": "python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text",
+      "context_sha256": "31057e046f3dd747eefe5831ef4ee79f055600e1212e33a046a0c102d3ad9003",
+      "reason": "Advisory: the optional FOR UPDATE suffix is selected from a boolean; the case identifier is parsed as a UUID and bound."
+    }
+  ]
+}
