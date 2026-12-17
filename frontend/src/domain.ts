@@ -2,6 +2,18 @@ export type Role = 'estudiante' | 'director' | 'uar' | 'senescyt';
 export type Recipient = 'estudiante' | 'familiar';
 export type Slot = { id: string; site: string; starts_at: string; duration_minutes: number };
 export type CaseDocument = { id: string; kind: string; file_name?: string; verification_status?: string };
+export type ReviewEvidence = {
+  source: string;
+  academic_status: 'cumple' | 'pendiente' | 'sin_datos';
+  curriculum?: {
+    version: string;
+    courses: { code: string; name: string; credits: number; approved: boolean }[];
+    requirements: { name: string; fulfilled: boolean }[];
+  } | null;
+  documents?: {
+    id: string; label: string; instruction: string; status: 'disponible' | 'pendiente' | 'sin_datos';
+  }[];
+};
 export type CaseData = {
   id: string;
   career: string;
@@ -16,6 +28,7 @@ export type CaseData = {
   updated_at?: string | null;
   documents?: CaseDocument[];
   delivery_certificate?: CaseDocument | null;
+  review_evidence?: ReviewEvidence;
 };
 export type Provisional = { watermark: string; issued_at: string; career: string };
 

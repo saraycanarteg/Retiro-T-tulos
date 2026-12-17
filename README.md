@@ -4,7 +4,7 @@ Prototipo web modular para gestionar el flujo de emisión, verificación criptog
 
 ## Componentes
 
-- **Backend (`backend/`):** FastAPI + SQLAlchemy + Alembic (`0001..0005`), sesiones con Argon2id, RBAC por rol y expediente (`estudiante`, `director`, `uar`, `senescyt`), auditoría hash-encadenada, agenda transaccional con calendario versionado, respaldos cifrados `.rtb`, verificación X.509/OCSP/CRL fail-closed con perfiles criptográficos versionados y almacenamiento binario local o S3/MinIO. Ver [backend/README.md](backend/README.md).
+- **Backend (`backend/`):** FastAPI + SQLAlchemy + Alembic (`0001..0006`), sesiones con Argon2id, RBAC por rol y expediente (`estudiante`, `director`, `uar`, `senescyt`), auditoría hash-encadenada, agenda transaccional con calendario versionado, respaldos cifrados `.rtb`, verificación X.509/OCSP/CRL fail-closed con perfiles criptográficos versionados y almacenamiento binario local o S3/MinIO. Ver [backend/README.md](backend/README.md).
 - **Frontend (`frontend/`):** React + TypeScript + Vite detrás de Nginx (`infra/nginx/default.conf`) sirviendo la SPA y el proxy `/api/`.
 - **Infraestructura (`docker-compose.yml`, `infra/`):** PostgreSQL 16, SeaweedFS S3 privado, contenedor `init` (migraciones, roles de mínimo privilegio `espe_app` y usuarios sintéticos de demo), FastAPI no-root y Nginx no-root.
 - **Documentación (`Documentos/`):** plan de trabajo, matriz de riesgos (`Matriz_Riesgos_Criptografia_Agil_ESPE_v1.1.md`) y diagramas.
@@ -19,7 +19,10 @@ docker compose --profile app up -d --build
 
 Abrir `http://127.0.0.1:8080` (o `PUERTO_WEB` configurado en `.env`).
 
-- Con `ESPE_SEED_DEMO=1`, `init` crea usuarios sintéticos: `estudiante1`, `estudiante2`, `director1`, `uar1`, `uar2` y `senescyt1` con `ESPE_DEMO_PASSWORD`.
+- Con `ESPE_SEED_DEMO=1`, `init` carga cuentas y expedientes sintéticos con `ESPE_DEMO_PASSWORD`. Los directores son `director.sistemas`, `director.civil`, `director.administracion`, `director.electronica` y `director1` (Medicina). Se asignan a las carreras que todavía no tienen director.
+- En cada carrera hay un expediente de `estudiante.cumple` y otro de `estudiante.pendiente`. En Medicina también hay un expediente sin malla (`estudiante.sin-datos`) y otro con malla completa al que le falta un acta (`estudiante.documentos`). Las cuentas `estudiante1`, `estudiante2`, `uar1`, `uar2` y `senescyt1` siguen disponibles.
+- El seed conserva las decisiones previas al volver a ejecutarse. La evidencia de demostración queda almacenada por expediente y la API la entrega según el rol.
+- Las solicitudes nuevas de las cuentas sintéticas también guardan evidencia por carrera cuando está activo `ESPE_DEMO_ACADEMIC_DATA` (en Compose sigue `ESPE_SEED_DEMO` por defecto). Usa `estudiante1` para una malla completa o `estudiante2` para ver pendientes. Esta opción no genera datos para otras cuentas.
 - Para desarrollo local solo de infraestructura (`db` + `s3`): `docker compose up -d`.
 - Para detener y limpiar volúmenes: `docker compose --profile app down -v`.
 

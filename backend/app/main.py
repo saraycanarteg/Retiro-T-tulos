@@ -51,6 +51,10 @@ class Request(BaseModel):
 class Decision(BaseModel):
     approved: bool
     reason: str = Field(default="", max_length=500)
+    checked_documents: list[Literal["identidad", "historial", "acta"]] = Field(
+        default_factory=list, max_length=3,
+        description="Documentos cotejados por UAR cuando el expediente tiene evidencia registrada.",
+    )
 
     @field_validator("reason")
     @classmethod

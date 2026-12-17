@@ -33,13 +33,13 @@ export const roleSteps: Record<Role, TourStep[]> = {
   ],
   director: [
     step('Expedientes asignados', 'Revisa los expedientes de tus carreras. Si la lista está vacía, puedes compartir tu identificador con la UAR para que te asigne una carrera.', '[data-tour="director-cases"]', 'Resumen'),
-    step('Registra la revisión curricular', 'Abre Ver expediente. Si cumple la malla, registra el cumplimiento. Si falta algo, registra un impedimento con instrucciones para el estudiante.', '[data-tour="director-review"]|[data-tour="director-cases"] tbody button|[data-tour="director-cases"]', 'Resumen'),
+    step('Registra la revisión curricular', 'Abre Ver expediente y revisa la malla, sus créditos y los requisitos. Si falta algo, registra un impedimento con instrucciones para el estudiante.', '[data-tour="director-review"]|[data-tour="director-cases"] tbody button|[data-tour="director-cases"]', 'Resumen'),
     activity, account, help, signOut,
   ],
   uar: [
     step('Resumen de gestión', 'Aquí ves los expedientes activos, las revisiones pendientes y los turnos disponibles.', '.metric-grid', 'Resumen'),
     step('Busca un expediente', 'Busca por ID, estudiante o carrera. Pulsa Ver expediente para abrir su detalle.', '.search-box|.summary-card', 'Expedientes'),
-    step('Revisa o asigna un director', 'Las opciones dependen del estado. Asigna un director al expediente recibido si hace falta, o aprueba la revisión UAR cuando ya pasó la revisión curricular.', '[data-tour="uar-case-detail"]|.table-wrap tbody button|.search-box', 'Expedientes'),
+    step('Revisa o asigna un director', 'Asigna un director si hace falta. Después de la aprobación curricular, abre el expediente y coteja los documentos de la lista antes de aprobar la revisión UAR.', '[data-tour="uar-case-detail"]|.table-wrap tbody button|.search-box', 'Expedientes'),
     step('Consulta los documentos', 'En un expediente abierto, pulsa Consultar documentos. Puedes descargar archivos o verificar una firma registrada. Durante la legalización también puedes adjuntar documentos institucionales.', '.documents-panel|.table-wrap tbody button|.search-box', 'Expedientes'),
     step('Confirma la disponibilidad', 'Cuando la resolución válida deje la petición pendiente de confirmación, pulsa Confirmar título listo en su expediente para habilitar la cita del estudiante.', '[data-tour="confirm-title"]|.table-wrap tbody button|.search-box', 'Expedientes'),
     step('Publica un turno', 'Elige fecha, hora y sede para publicar un cupo. Consulta los cupos disponibles debajo.', '[data-tour="publish-slot"]', 'Agenda'),
