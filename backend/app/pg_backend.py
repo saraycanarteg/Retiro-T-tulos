@@ -718,6 +718,11 @@ class PostgresBackend:
                     409,
                     "La copia provisional no está disponible mientras el expediente esté detenido",
                 )
+            if estado != "EN_LEGALIZACION":
+                raise HTTPException(
+                    409,
+                    "La copia provisional solo está disponible durante la legalización",
+                )
             return {
                 "case_id": str(row["id"]),
                 "career": row["career"],
@@ -1069,7 +1074,7 @@ class PostgresBackend:
             return response
 
     def verify_stored_document(
-        self, actor: Actor, case_id: str, document_id: str
+        self, actor: Actor, case_id: str, document_id: str, *, persist: bool = False
     ) -> dict[str, Any]:
         self._authorize(actor, Accion.VERIFICAR_DOCUMENTO)
         doc_uuid = self._parse_uuid(document_id, "Documento inexistente")
@@ -1078,7 +1083,7 @@ class PostgresBackend:
             cid = str(row["id"])
             doc = session.execute(
                 text(
-                    "SELECT id, tipo, sha256, storage_key, detalle_verificacion "
+                    "SELECT id, tipo, sha256, storage_key, estado_verificacion, detalle_verificacion "
                     "FROM expedientes.documentos "
                     "WHERE id = CAST(:d AS uuid) AND expediente_id = CAST(:e AS uuid)"
                 ),
@@ -1111,13 +1116,65 @@ class PostgresBackend:
                 profile=profile,
                 expected_role_scope=expected_scope,
                 is_historical=True,
+                refresh_revocation=persist,
             )
-            return {
+            verification = result.to_dict()
+            response = {
                 "document_id": str(doc["id"]),
                 "profile_status": profile.status,
-                "historical_read": True,
-                "verification": result.to_dict(),
+                "historical_read": not persist,
+                "verification": verification,
             }
+            if persist:
+                updated_detail = dict(detail)
+                updated_detail.update(verification)
+                session.execute(
+                    text(
+                        "UPDATE expedientes.documentos "
+                        "SET estado_verificacion = :status, "
+                        "    detalle_verificacion = CAST(:detail AS jsonb) "
+                        "WHERE id = CAST(:d AS uuid) AND expediente_id = CAST(:e AS uuid)"
+                    ),
+                    {
+                        "status": result.status,
+                        "detail": json.dumps(updated_detail, ensure_ascii=False),
+                        "d": doc_uuid,
+                        "e": cid,
+                    },
+                )
+                promoted = (
+                    doc["tipo"] == "resolucion"
+                    and result.status == "VALIDA"
+                    and row["estado"] == "EN_LEGALIZACION"
+                )
+                state = "PENDIENTE_CONFIRMACION_DEMO" if promoted else row["estado"]
+                if promoted:
+                    session.execute(
+                        text(
+                            "UPDATE expedientes.expedientes "
+                            "SET estado = :s, actualizado_en = now(), version = version + 1 "
+                            "WHERE id = CAST(:id AS uuid)"
+                        ),
+                        {"s": state, "id": cid},
+                    )
+                append_event(
+                    session,
+                    tipo="reverificacion_documento",
+                    actor_id=self._actor_uuid(actor),
+                    actor_rol=actor.rol,
+                    expediente_id=cid,
+                    datos={
+                        "document_id": str(doc["id"]),
+                        "kind": doc["tipo"],
+                        "previous_status": doc["estado_verificacion"],
+                        "verification_status": result.status,
+                        "promoted_case": promoted,
+                    },
+                )
+                session.commit()
+                response["state"] = state
+                response["promoted_case"] = promoted
+            return response
 
     def download_document(
         self, actor: Actor, case_id: str, document_id: str

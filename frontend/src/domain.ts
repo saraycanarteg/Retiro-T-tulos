@@ -36,8 +36,6 @@ export type CaseData = {
   delivery_certificate?: CaseDocument | null;
   review_evidence?: ReviewEvidence;
 };
-export type Provisional = { watermark: string; issued_at: string; career: string };
-
 export const stateNames: Record<string, string> = {
   SOLICITADO: 'Solicitud recibida',
   CURRICULO_APROBADO: 'Validación curricular aprobada',

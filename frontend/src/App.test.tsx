@@ -38,6 +38,9 @@ beforeEach(() => {
     sent.push({ method, path, body });
     const custom = overrides[`${method} ${path}`];
     const [status, payload]: Reply = custom ? custom(body) : path === '/cases' ? [200, [current]] : path === '/slots' ? [200, [slotB, slotA]] : [200, current];
+    if (path === '/cases/c1/provisional-copy' && status === 200) {
+      return new Response(String(payload), { status, headers: { 'Content-Type': 'application/pdf' } });
+    }
     return new Response(JSON.stringify(payload), { status });
   }));
 });
@@ -111,7 +114,7 @@ test('SENESCYT: abre el campo de firma cuando el servidor lo exige', async () =>
   expect(input.closest('details')?.open).toBe(true);
 });
 
-test('UAR: ofrece descarga sin firma y reverificación solo con firma registrada', async () => {
+test('UAR: permite verificar y re-verificar un documento pendiente de revocación', async () => {
   const user = open('uar', baseCase('PENDIENTE_CONFIRMACION_DEMO', { documents: [
     { id: 'demo', kind: 'resolucion', verification_status: 'VALIDA', has_cryptographic_signature: false },
     { id: 'signed', kind: 'acta', verification_status: 'PENDIENTE_REVOCACION', has_cryptographic_signature: true },
@@ -120,13 +123,21 @@ test('UAR: ofrece descarga sin firma y reverificación solo con firma registrada
   overrides['GET /cases/c1/documents/signed/verify'] = () => [200, {
     verification: { status: 'VALIDA', reason: 'Firma y certificado válidos' },
   }];
+  overrides['POST /cases/c1/documents/signed/reverify'] = () => [200, {
+    verification: { status: 'VALIDA', reason: 'OCSP actualizado' },
+  }];
   await user.click(await button(/Ver expediente/));
   expect(await button('Descargar resolución')).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Verificar resolución' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Verificar certificado' })).toBeNull();
   await user.click(await button('Verificar acta'));
   expect(await screen.findByText('VALIDA · Firma y certificado válidos')).toBeTruthy();
-  expect(sent.filter(item => item.path.includes('/verify')).map(item => item.path)).toEqual(['/cases/c1/documents/signed/verify']);
+  await user.click(await button('Re-verificar acta'));
+  expect(await screen.findByText('VALIDA · OCSP actualizado')).toBeTruthy();
+  expect(sent.filter(item => item.path.includes('/verify') || item.path.includes('/reverify')).map(item => item.path)).toEqual([
+    '/cases/c1/documents/signed/verify',
+    '/cases/c1/documents/signed/reverify',
+  ]);
 });
 
 test('administración UAR: registra sede y cierre, crea y publica un calendario con feriado cantonal', async () => {
@@ -311,13 +322,22 @@ test('reagendamiento: la UAR también debe indicar motivo', async () => {
   await waitFor(() => expect(posts()[0].body).toEqual({ slot_id: 's2', reason: 'Cierre de sede' }));
 });
 
-test('copia provisional: muestra la marca y se cierra con Escape', async () => {
-  const watermark = 'COPIA PROVISIONAL - NO OFICIAL - SIN LEGALIZACIÓN';
-  overrides['GET /cases/c1/provisional-copy'] = () => [200, { watermark, issued_at: '2026-12-16T15:00:00Z', career: 'Medicina' }];
+test('copia provisional: descarga el PDF durante la legalización', async () => {
+  overrides['GET /cases/c1/provisional-copy'] = () => [200, '%PDF-1.4\nCOPIA PROVISIONAL'];
+  const NativeURL = URL;
+  const createObjectURL = vi.fn((_blob: Blob) => 'blob:provisional');
+  class URLWithBlob extends NativeURL {
+    static createObjectURL = createObjectURL;
+    static revokeObjectURL = vi.fn();
+  }
+  vi.stubGlobal('URL', URLWithBlob);
+  const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
   const user = open('estudiante', baseCase('EN_LEGALIZACION'));
   await user.click(await button(/Ver copia provisional/));
-  expect((await screen.findAllByText(watermark)).length).toBeGreaterThan(1);
-  await user.keyboard('{Escape}');
+  await waitFor(() => expect(createObjectURL).toHaveBeenCalled());
+  expect(createObjectURL.mock.calls[0][0].type).toBe('application/pdf');
+  expect(sent).toContainEqual({ method: 'GET', path: '/cases/c1/provisional-copy', body: undefined });
+  expect(click).toHaveBeenCalled();
   expect(screen.queryByRole('dialog')).toBeNull();
 });
 

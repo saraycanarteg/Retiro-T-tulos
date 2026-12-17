@@ -1,6 +1,6 @@
-import { Activity, ArrowRight, CalendarDays, Check, Clock3, FileCheck2, FileText, GraduationCap, Plus } from 'lucide-react';
+import { Activity, ArrowRight, CalendarDays, Check, Clock3, FileCheck2, FileText, Plus } from 'lucide-react';
 import type { Call } from './api';
-import { canBook, type CaseData, guideFor, prettyDate, progressOf, type Provisional, type Slot, stateName, steps } from './domain';
+import { canBook, type CaseData, guideFor, prettyDate, progressOf, type Slot, stateName, steps } from './domain';
 import { type Act, AppointmentCard, BookingForm, Metric, WithdrawalInfo } from './shared';
 
 type Props = { page: string; cases: CaseData[]; caseData: CaseData | null; slots: Slot[]; busy: boolean; act: Act; call: Call; selectCase: (id: string) => void; setPage: (page: string) => void; openRequest: () => void; openProvisional: () => void };
@@ -42,14 +42,4 @@ export function StudentView({ page, cases, caseData, slots, busy, act, call, sel
 
 function CaseSummary({ data }: { data: CaseData }) {
   return <section className="card summary-card"><div className="section-heading"><div><h2>Resumen de tu solicitud</h2><p>Información principal de tu expediente.</p></div><span className="case-id">{data.id}</span></div><div className="summary-fields"><div><span>Carrera</span><strong>{data.career}</strong></div><div><span>Estado actual</span><strong><span className="inline-status"/>{stateName(data.state)}</strong></div><div><span>Última actualización</span><strong>{prettyDate(data.updated_at ?? data.created_at)}</strong></div></div></section>;
-}
-
-/** La marca se repite sobre el documento y en cada hoja impresa (R-10). */
-export function ProvisionalCopy({ data, onClose }: { data: Provisional | null; onClose: () => void }) {
-  if (!data) return <p className="field-hint" role="status">Consultando la copia provisional…</p>;
-  return <>
-    <div className="provisional-paper"><div className="provisional-marks" aria-hidden="true">{Array.from({ length: 6 }, (_, i) => <span key={i}>{data.watermark}</span>)}</div><div className="provisional-stamp">{data.watermark}</div><GraduationCap size={28}/><strong>Documento provisional</strong><span>Copia informativa del título</span><b>{data.career}</b><small>Consultada: {prettyDate(data.issued_at)} · No válido para trámites oficiales</small></div>
-    <p className="field-hint">Dejará de estar disponible cuando se reciba la versión legalizada.</p>
-    <div className="modal-actions"><button className="button button-outline" onClick={() => window.print()}>Imprimir con marca</button><button className="button button-primary" onClick={onClose}>Entendido</button></div>
-  </>;
 }

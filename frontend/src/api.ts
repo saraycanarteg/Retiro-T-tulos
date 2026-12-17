@@ -6,7 +6,7 @@ const API_ROUTES = [
   '/(?:slots|sites|health|auth/me|audit/verify|crypto/(?:profiles|verify))',
   `/calendar/(?:closures|versions(?:/${ID}/publish)?)`,
   `/crypto-profiles(?:/${ID}/(?:activate|revoke))?`,
-  `/cases(?:/${ID}(?:/(?:appointment|review/(?:curricular|uar)|resubmit|confirm|deliver|delivery-certificate|provisional-copy|documents(?:/${ID}/(?:verify|download))?))?)?`,
+  `/cases(?:/${ID}(?:/(?:appointment|review/(?:curricular|uar)|resubmit|confirm|deliver|delivery-certificate|provisional-copy|documents(?:/${ID}/(?:verify|reverify|download))?))?)?`,
   "/careers/[A-Za-z0-9_.!~*'()%-]+/director",
 ];
 const API_ROUTE_PATTERN = new RegExp(`^(?:${API_ROUTES.join('|')})$`);
@@ -56,6 +56,16 @@ export async function downloadDocument(caseId: string, documentId: string, name:
   const link = document.createElement('a');
   link.href = url;
   link.download = name || 'documento';
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export async function downloadProvisionalCopy(caseId: string, user: string, role: Role): Promise<void> {
+  const response = await apiResponse(`/cases/${caseId}/provisional-copy`, user, role);
+  const url = URL.createObjectURL(await response.blob());
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `copia-provisional-${caseId}.pdf`;
   link.click();
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }

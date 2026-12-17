@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import text
 
 from app.main import create_app
+from app.modules.cripto import verifier
 from app.modules.almacenamiento.storage import LocalFileStorage
 from app.modules.auditoria.service import verify_audit_chain
 from app.modules.cripto.pki_lab import TestCA, build_profile_for_cas, sign_document
@@ -72,7 +73,7 @@ def _advance_to_legalizacion(client, est_h, dir_h, dir_id, uar_h, career="Ingeni
 
 
 def test_pki_verification_fail_closed_storage_and_crypto_agility_rotation(
-    db_engine, app_dsn, tmp_path
+    db_engine, app_dsn, tmp_path, monkeypatch
 ):
     storage = LocalFileStorage(tmp_path / "objetos")
     app = create_app(app_dsn, storage=storage, require_pki=True)
@@ -310,7 +311,59 @@ def test_pki_verification_fail_closed_storage_and_crypto_agility_rotation(
             assert hist.json()["historical_read"] is True
             assert hist.json()["verification"]["status"] == "VALIDA"
 
-            # 9. La cadena de auditoría permanece íntegra.
+            # 9. Re-verificar una resolución pendiente consulta OCSP actualizado y promueve el caso.
+            c3 = _advance_to_legalizacion(client, est, director, dir_id, uar1)
+            pending_pdf = PDF_V2 + b"%ocsp-pending"
+            pending_bundle = sign_document(
+                case_id=c3,
+                kind="resolucion",
+                content_bytes=pending_pdf,
+                profile_id="espe-lab-v2",
+                signer_key=key_v2,
+                signer_cert=cert_v2,
+                ca_cert=ca_v2.certificate,
+                digest_alg="SHA-384",
+                signature_alg="RSA-PSS",
+                ocsp_response_der=ca_v2.build_ocsp_response(cert_v2, status="unknown"),
+                ocsp_url="https://ocsp.invalid/",
+            )
+            pending_upload = client.post(
+                f"/cases/{c3}/documents",
+                json={
+                    "kind": "resolucion",
+                    "content_base64": base64.b64encode(pending_pdf).decode("ascii"),
+                    "file_name": "resolucion-pendiente.pdf",
+                    "media_type": "application/pdf",
+                    "signature_bundle": pending_bundle,
+                },
+                headers=sen,
+            )
+            assert pending_upload.status_code == 201, pending_upload.text
+            pending_id = pending_upload.json()["document"]["id"]
+            assert pending_upload.json()["verification"]["status"] == "PENDIENTE_REVOCACION"
+            monkeypatch.setattr(
+                verifier,
+                "_fetch_ocsp_der",
+                lambda _url, _signer, _issuer: ca_v2.build_ocsp_response(
+                    cert_v2, status="good"
+                ),
+            )
+            reverified = client.post(
+                f"/cases/{c3}/documents/{pending_id}/reverify",
+                headers=uar1,
+            )
+            assert reverified.status_code == 200, reverified.text
+            assert reverified.json()["verification"]["status"] == "VALIDA"
+            assert reverified.json()["promoted_case"] is True
+            assert reverified.json()["state"] == "PENDIENTE_CONFIRMACION_DEMO"
+            stored_case = client.get(f"/cases/{c3}", headers=uar1).json()
+            stored_pending = next(
+                document for document in stored_case["documents"]
+                if document["id"] == pending_id
+            )
+            assert stored_pending["verification_status"] == "VALIDA"
+
+            # 10. La cadena de auditoría permanece íntegra.
             with app.state.backend.Session() as session:
                 chain = verify_audit_chain(session)
                 assert chain.valid, chain

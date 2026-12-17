@@ -96,8 +96,9 @@ ser su dueño (transferencia por el DBA).
   `ESPE_TRUSTED_PROXY=1`). Las mutaciones autenticadas únicamente por cookie
   exigen doble envío CSRF (`X-CSRF-Token` == cookie `csrf_token`).
 - **Copia provisional y verificación de bitácora:** `GET /cases/{id}/provisional-copy`
-  devuelve metadatos con marca de agua (`Cache-Control: no-store`) antes de la
-  resolución y `410 Gone` después. `GET /audit/verify` (solo `uar`) ejecuta
+  descarga un PDF con marca diagonal solo durante `EN_LEGALIZACION`; antes de
+  esa etapa devuelve `409` y desde que se legaliza devuelve `410`. La respuesta
+  no se almacena en caché. `GET /audit/verify` (solo `uar`) ejecuta
   `verify_audit_chain` sobre la bitácora encadenada.
 - **Las cabeceras demo están deshabilitadas por defecto en PostgreSQL.** Solo se
   aceptan si `ESPE_ALLOW_DEMO_AUTH=1` (o `create_app(..., allow_demo_auth=True)`)
@@ -146,8 +147,14 @@ ser su dueño (transferencia por el DBA).
   ancla del perfil (`UREG` o `SENESCYT_MINEDEC`), firma digital (`ECDSA-P256`,
   `ECDSA-P384`, `RSA-PSS >= 3072`, `Ed25519`) y revocación OCSP/CRL en modo
   **fail-closed** (`PENDIENTE_REVOCACION` bloquea `/confirm`).
-- **Re-verificación histórica y descarga:** `GET /cases/{id}/documents/{doc_id}/verify`
-  y `GET /cases/{id}/documents/{doc_id}/download` (solo `uar`; valida SHA-256 al leer).
+- **Verificación histórica y descarga:** `GET /cases/{id}/documents/{doc_id}/verify`
+  consulta sin modificar el documento. `POST /cases/{id}/documents/{doc_id}/reverify`
+  (solo `uar`) repite la verificación y persiste el resultado; si una resolución
+  pendiente pasa OCSP/CRL, actualiza el documento y mueve el expediente a
+  `PENDIENTE_CONFIRMACION_DEMO`. Para consultar OCSP fresco, el paquete debe
+  incluir `ocsp_url`; para obtener una CRL fresca, el certificado debe incluir
+  un punto de distribución HTTP(S). `GET /cases/{id}/documents/{doc_id}/download`
+  valida SHA-256 al leer.
 - **Almacenamiento binario:** local por defecto (`ESPE_STORAGE_DIR`) o MinIO/S3
   privado con firma `AWS4-HMAC-SHA256` al definir `ESPE_S3_ENDPOINT`,
   `ESPE_S3_ACCESS_KEY`, `ESPE_S3_SECRET_KEY` y `ESPE_S3_BUCKET`.

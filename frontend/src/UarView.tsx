@@ -6,10 +6,10 @@ import { DocumentChecklist } from './ReviewEvidence';
 import { type CaseData, prettyDate, type Recipient, type Slot, stateName } from './domain';
 import { type Act, AppointmentCard, BookingForm, CaseTable, Metric, ReasonForm } from './shared';
 
-type Props = { page: string; cases: CaseData[]; slots: Slot[]; busy: boolean; act: Act; call: Call; setError: (message: string) => void; refreshSlots: () => Promise<void>; download: (caseId: string, documentId: string, name: string) => Promise<void> };
+type Props = { page: string; cases: CaseData[]; slots: Slot[]; busy: boolean; act: Act; call: Call; setError: (message: string) => void; refreshSlots: () => Promise<void>; download: (caseId: string, documentId: string, name: string) => Promise<void>; downloadProvisional: (caseId: string) => Promise<void> };
 const deliveryStates = ['TURNO_AGENDADO', 'PENDIENTE_CONSTANCIA_ENTREGA'];
 
-export function UarView({ page, cases, slots, busy, act, call, setError, refreshSlots, download }: Props) {
+export function UarView({ page, cases, slots, busy, act, call, setError, refreshSlots, download, downloadProvisional }: Props) {
   const [search, setSearch] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [fetched, setFetched] = useState<CaseData | null>(null);
@@ -36,7 +36,8 @@ export function UarView({ page, cases, slots, busy, act, call, setError, refresh
     data={documentsData} slots={slots} busy={busy} call={call} run={run} loaded={loadedDetails}
     error={detailError} onRetry={() => select(selected)} onClose={() => { selection.current += 1; setSelectedId(null); }}/>;
   const documents = selected && documentsData && <CaseDocuments key={selected.id} data={documentsData}
-    call={call} download={download} reload={async () => { setFetched(await call<CaseData>(`/cases/${selected.id}`)); }}/>;
+    call={call} download={download} downloadProvisional={downloadProvisional}
+    reload={async () => { setFetched(await call<CaseData>(`/cases/${selected.id}`)); }}/>;
 
   if (page === 'Agenda') return <><PublishSlot busy={busy} act={act} call={call} refreshSlots={refreshSlots}/>
     <section className="card summary-card"><div className="section-heading"><div><h2>Turnos disponibles</h2><p>Turnos publicados que ningún estudiante ha reservado.</p></div><button className="button button-outline" onClick={() => void refreshSlots()}><Activity size={16}/> Actualizar</button></div>{slots.length ? <div className="table-wrap"><table><thead><tr><th>Fecha y hora</th><th>Sede</th><th>Duración</th></tr></thead><tbody>{slots.map(s => <tr key={s.id}><td>{prettyDate(s.starts_at)}</td><td>{s.site}</td><td>{s.duration_minutes} min</td></tr>)}</tbody></table></div> : <div className="empty-inline">No hay turnos disponibles en este momento.</div>}</section></>;

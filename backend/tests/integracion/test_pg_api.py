@@ -989,9 +989,7 @@ def test_provisional_copy_and_audit_verify_in_postgres(db_engine, pg_client):
 
     cid = client.post("/cases", json={"career": "Ingeniería Electrónica"}, headers=est).json()["id"]
     prov = client.get(f"/cases/{cid}/provisional-copy", headers=est)
-    assert prov.status_code == 200
-    assert "no-store" in prov.headers.get("cache-control", "")
-    assert prov.json()["valid_for_official_use"] is False
+    assert prov.status_code == 409
 
     assert client.put(
         "/careers/Ingenier%C3%ADa%20Electr%C3%B3nica/director",
@@ -999,7 +997,14 @@ def test_provisional_copy_and_audit_verify_in_postgres(db_engine, pg_client):
         headers=uar,
     ).status_code == 200
     assert client.post(f"/cases/{cid}/review/curricular", json={"approved": True}, headers=director).status_code == 200
+    assert client.get(f"/cases/{cid}/provisional-copy", headers=est).status_code == 409
     assert client.post(f"/cases/{cid}/review/uar", json={"approved": True}, headers=uar).status_code == 200
+    prov = client.get(f"/cases/{cid}/provisional-copy", headers=est)
+    assert prov.status_code == 200
+    assert prov.headers["content-type"] == "application/pdf"
+    assert "no-store" in prov.headers.get("cache-control", "")
+    assert prov.content.startswith(b"%PDF-1.4")
+    assert b"COPIA PROVISIONAL - NO OFICIAL - SIN LEGALIZACION" in prov.content
     payload = "resolucion oficial pg"
     assert client.post(
         f"/cases/{cid}/documents",

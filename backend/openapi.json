@@ -246,10 +246,13 @@
         ],
         "responses": {
           "200": {
-            "description": "Successful Response",
+            "description": "Copia provisional PDF con marca de agua",
             "content": {
-              "application/json": {
-                "schema": {}
+              "application/pdf": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
               }
             }
           },
@@ -430,6 +433,52 @@
       "get": {
         "summary": "Verify Document",
         "operationId": "verify_document_cases__case_id__documents__document_id__verify_get",
+        "parameters": [
+          {
+            "name": "case_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Case Id"
+            }
+          },
+          {
+            "name": "document_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Document Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/cases/{case_id}/documents/{document_id}/reverify": {
+      "post": {
+        "summary": "Reverify Document",
+        "operationId": "reverify_document_cases__case_id__documents__document_id__reverify_post",
         "parameters": [
           {
             "name": "case_id",

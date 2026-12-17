@@ -28,6 +28,7 @@ from .modules.criptografia.verificacion import (
 from .modules.identidad.authz import Actor
 from .modules.identidad.rate_limit import client_ip_from_request
 from .pg_backend import COOKIE_NAME, PostgresBackend
+from .provisional_pdf import create_provisional_pdf
 
 store = Store()
 
@@ -455,11 +456,31 @@ def create_app(
     def get_case(case_id: str, user: Current):
         return backend.get_case(user, case_id)
 
-    @application.get("/cases/{case_id}/provisional-copy")
-    def provisional_copy(case_id: str, response: Response, user: Current):
-        response.headers["Cache-Control"] = "no-store"
-        response.headers["Pragma"] = "no-cache"
-        return backend.provisional_copy(user, case_id)
+    @application.get(
+        "/cases/{case_id}/provisional-copy",
+        response_class=Response,
+        responses={
+            200: {
+                "description": "Copia provisional PDF con marca de agua",
+                "content": {
+                    "application/pdf": {
+                        "schema": {"type": "string", "format": "binary"}
+                    }
+                },
+            }
+        },
+    )
+    def provisional_copy(case_id: str, user: Current):
+        copy = backend.provisional_copy(user, case_id)
+        return Response(
+            content=create_provisional_pdf(copy),
+            media_type="application/pdf",
+            headers={
+                "Cache-Control": "no-store",
+                "Pragma": "no-cache",
+                "Content-Disposition": f'attachment; filename="copia-provisional-{copy["case_id"]}.pdf"',
+            },
+        )
 
     @application.get("/audit/verify")
     def verify_audit(user: Current):
@@ -485,6 +506,12 @@ def create_app(
     @application.get("/cases/{case_id}/documents/{document_id}/verify")
     def verify_document(case_id: str, document_id: str, user: Current):
         return backend.verify_stored_document(user, case_id, document_id)
+
+    @application.post("/cases/{case_id}/documents/{document_id}/reverify")
+    def reverify_document(case_id: str, document_id: str, user: Current):
+        return backend.verify_stored_document(
+            user, case_id, document_id, persist=True
+        )
 
     @application.get("/cases/{case_id}/documents/{document_id}/download")
     def download_document(case_id: str, document_id: str, user: Current):

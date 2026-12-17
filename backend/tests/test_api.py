@@ -1,5 +1,7 @@
 from datetime import date, datetime, time, timedelta, timezone
 from hashlib import sha256
+import base64
+from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -7,6 +9,8 @@ from fastapi.testclient import TestClient
 
 from app.main import app, store
 from app.memory_backend import NATIONAL_HOLIDAYS_2027
+from app.modules.cripto.pki_lab import TestCA, build_profile_for_cas, sign_document
+from app.modules.cripto.profiles import SignatureSchemePolicy
 
 
 @pytest.fixture
@@ -155,15 +159,22 @@ def test_provisional_copy_and_audit_verify_in_memory(client):
     cid = client.post("/cases", json={"career": "Software"}, headers=est).json()["id"]
 
     prov = client.get(f"/cases/{cid}/provisional-copy", headers=est)
-    assert prov.status_code == 200
-    assert "no-store" in prov.headers.get("cache-control", "")
-    assert prov.json()["valid_for_official_use"] is False
+    assert prov.status_code == 409
     assert client.get(f"/cases/{cid}/provisional-copy", headers=headers("estudiante", "otro")).status_code == 404
     assert client.get(f"/cases/{cid}/provisional-copy", headers=headers("senescyt")).status_code == 403
 
-    # Al recibirse resolución legalizada, la copia provisional deja de estar disponible (410).
     assert client.post(f"/cases/{cid}/review/curricular", json={"approved": True}, headers=headers("director")).status_code == 200
+    assert client.get(f"/cases/{cid}/provisional-copy", headers=est).status_code == 409
     assert client.post(f"/cases/{cid}/review/uar", json={"approved": True}, headers=uar).status_code == 200
+    prov = client.get(f"/cases/{cid}/provisional-copy", headers=est)
+    assert prov.status_code == 200
+    assert prov.headers["content-type"] == "application/pdf"
+    assert "no-store" in prov.headers.get("cache-control", "")
+    assert prov.content.startswith(b"%PDF-1.4")
+    assert b"COPIA PROVISIONAL - NO OFICIAL - SIN LEGALIZACION" in prov.content
+    startxref = int(prov.content.rsplit(b"startxref\n", 1)[1].splitlines()[0])
+    assert prov.content[startxref:startxref + 4] == b"xref"
+
     payload = "resolucion oficial"
     assert client.post(
         f"/cases/{cid}/documents",
@@ -174,3 +185,70 @@ def test_provisional_copy_and_audit_verify_in_memory(client):
 
     assert client.get("/audit/verify", headers=est).status_code == 403
     assert client.get("/audit/verify", headers=uar).json()["valid"] is True
+
+
+def test_reverify_pending_resolution_persists_and_promotes_case(client, monkeypatch):
+    ca = TestCA.create("ca-reverify", "SENESCYT_MINEDEC", algorithm="ECDSA-P256")
+    profile = build_profile_for_cas(
+        f"reverify-{uuid4().hex}",
+        "1.0.0",
+        [ca],
+        allowed_digests=["SHA-256"],
+        allowed_signature_schemes=[
+            SignatureSchemePolicy(algorithm="ECDSA-P256", min_key_bits=256)
+        ],
+    )
+    creator = headers("uar", "uar-reverify-creator")
+    approver = headers("uar", "uar-reverify-approver")
+    assert client.post("/crypto-profiles", json=profile.model_dump(mode="json"), headers=creator).status_code == 201
+    assert client.post(f"/crypto-profiles/{profile.profile_id}/activate", headers=approver).status_code == 200
+
+    est = headers("estudiante", "est-reverify")
+    cid = client.post("/cases", json={"career": "Software"}, headers=est).json()["id"]
+    assert client.post(f"/cases/{cid}/review/curricular", json={"approved": True}, headers=headers("director")).status_code == 200
+    assert client.post(f"/cases/{cid}/review/uar", json={"approved": True}, headers=approver).status_code == 200
+    key, cert = ca.issue_signer("Firmante de prueba", algorithm="ECDSA-P256")
+    content = b"%PDF-1.4\nresolucion pendiente\n%%EOF\n"
+    bundle = sign_document(
+        case_id=cid,
+        kind="resolucion",
+        content_bytes=content,
+        profile_id=profile.profile_id,
+        signer_key=key,
+        signer_cert=cert,
+        ca_cert=ca.certificate,
+        ocsp_response_der=ca.build_ocsp_response(cert, status="unknown"),
+        ocsp_url="https://ocsp.invalid/",
+    )
+    uploaded = client.post(
+        f"/cases/{cid}/documents",
+        json={
+            "kind": "resolucion",
+            "content_base64": base64.b64encode(content).decode("ascii"),
+            "file_name": "resolucion.pdf",
+            "media_type": "application/pdf",
+            "signature_bundle": bundle,
+        },
+        headers=headers("senescyt"),
+    )
+    assert uploaded.status_code == 201, uploaded.text
+    document_id = uploaded.json()["document"]["id"]
+    assert uploaded.json()["verification"]["status"] == "PENDIENTE_REVOCACION"
+
+    from app.modules.cripto import verifier
+
+    monkeypatch.setattr(
+        verifier,
+        "_fetch_ocsp_der",
+        lambda _url, _signer, _issuer: ca.build_ocsp_response(cert, status="good"),
+    )
+    result = client.post(
+        f"/cases/{cid}/documents/{document_id}/reverify",
+        headers=approver,
+    )
+    assert result.status_code == 200, result.text
+    assert result.json()["verification"]["status"] == "VALIDA"
+    assert result.json()["promoted_case"] is True
+    assert result.json()["state"] == "PENDIENTE_CONFIRMACION_DEMO"
+    case = client.get(f"/cases/{cid}", headers=approver).json()
+    assert case["documents"][0]["verification_status"] == "VALIDA"

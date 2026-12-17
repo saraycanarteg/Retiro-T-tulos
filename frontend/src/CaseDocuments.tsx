@@ -1,9 +1,6 @@
 import { type Call, pdfPayload, readSignature } from './api';
 import { ActionForm } from './AdminView';
-import type { CaseData, CaseDocument, Provisional } from './domain';
-import { Modal } from './shared';
-import { ProvisionalCopy } from './StudentView';
-import { useState } from 'react';
+import type { CaseData, CaseDocument } from './domain';
 
 const kinds = {
   certificado: 'Certificado', libro: 'Libro', acta: 'Acta', nomina: 'Nómina',
@@ -14,10 +11,10 @@ const labelFor = (document: CaseDocument) => kinds[document.kind as keyof typeof
 type Verification = { verification: { status: string; reason?: string } };
 type Download = (caseId: string, documentId: string, name: string) => Promise<void>;
 
-export function CaseDocuments({ data, call, download, reload }: Readonly<{
+export function CaseDocuments({ data, call, download, downloadProvisional, reload }: Readonly<{
   data: CaseData; call: Call; download: Download; reload: () => Promise<void>;
+  downloadProvisional: (caseId: string) => Promise<void>;
 }>) {
-  const [copy, setCopy] = useState<Provisional | null>(null);
   const documents = [...(data.documents ?? [])];
   const certificate = data.delivery_certificate;
   if (certificate && !documents.some(document => document.id === certificate.id)) documents.push(certificate);
@@ -36,11 +33,16 @@ export function CaseDocuments({ data, call, download, reload }: Readonly<{
           const result = await call<Verification>(`${base}/documents/${document.id}/verify`);
           return [result.verification.status, result.verification.reason].filter(Boolean).join(' · ');
         }}/>}
+        {document.has_cryptographic_signature === true && document.verification_status === 'PENDIENTE_REVOCACION' && <ActionForm label={`Re-verificar ${labelFor(document).toLowerCase()}`} run={async () => {
+          const result = await call<Verification>(`${base}/documents/${document.id}/reverify`, {});
+          await reload();
+          return [result.verification.status, result.verification.reason].filter(Boolean).join(' · ');
+        }}/>}
       </div>
       {document.has_cryptographic_signature !== true && <p className="field-hint">Sin firma criptográfica registrada.</p>}
     </div>)}
     {data.state === 'EN_LEGALIZACION' && <>
-      <ActionForm label="Consultar copia provisional" run={async () => { setCopy(await call<Provisional>(`${base}/provisional-copy`)); }}/>
+      <ActionForm label="Descargar copia provisional" run={async () => { await downloadProvisional(data.id); return 'Copia provisional descargada.'; }}/>
       <details>
         <summary>Adjuntar documento institucional</summary>
         <ActionForm label="Guardar documento" run={async fields => {
@@ -66,8 +68,5 @@ export function CaseDocuments({ data, call, download, reload }: Readonly<{
         </ActionForm>
       </details>
     </>}
-    {copy && <Modal wide eyebrow="DOCUMENTO EN CONSULTA" title="Copia provisional" onClose={() => setCopy(null)}>
-      <ProvisionalCopy data={copy} onClose={() => setCopy(null)}/>
-    </Modal>}
   </section>;
 }

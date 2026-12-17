@@ -191,6 +191,11 @@ class MemoryBackend:
                     409,
                     "La copia provisional no está disponible mientras el expediente esté detenido",
                 )
+            if case.state != "EN_LEGALIZACION":
+                raise HTTPException(
+                    409,
+                    "La copia provisional solo está disponible durante la legalización",
+                )
             return {
                 "case_id": case.id,
                 "career": case.career,
@@ -368,7 +373,7 @@ class MemoryBackend:
             return response
 
     def verify_stored_document(
-        self, user: Actor, case_id: str, document_id: str
+        self, user: Actor, case_id: str, document_id: str, *, persist: bool = False
     ) -> dict[str, Any]:
         self._require(user, "uar")
         with self.store.lock:
@@ -397,13 +402,40 @@ class MemoryBackend:
                 profile=profile,
                 expected_role_scope=expected_scope,
                 is_historical=True,
+                refresh_revocation=persist,
             )
-            return {
+            verification = result.to_dict()
+            response = {
                 "document_id": document_id,
                 "profile_status": profile.status,
-                "historical_read": True,
-                "verification": result.to_dict(),
+                "historical_read": not persist,
+                "verification": verification,
             }
+            if persist:
+                detail = dict(doc.get("detalle_verificacion") or {})
+                detail.update(verification)
+                doc["detalle_verificacion"] = detail
+                doc["verification_status"] = result.status
+                doc["estado_verificacion"] = result.status
+                promoted = (
+                    doc["kind"] == "resolucion"
+                    and result.status == "VALIDA"
+                    and case.state == "EN_LEGALIZACION"
+                )
+                if promoted:
+                    case.state = "PENDIENTE_CONFIRMACION_DEMO"
+                self.store.event(
+                    case,
+                    user.id,
+                    "reverificacion_documento",
+                    document_id=document_id,
+                    kind=doc["kind"],
+                    verification_status=result.status,
+                    promoted_case=promoted,
+                )
+                response["state"] = case.state
+                response["promoted_case"] = promoted
+            return response
 
     def download_document(
         self, user: Actor, case_id: str, document_id: str
