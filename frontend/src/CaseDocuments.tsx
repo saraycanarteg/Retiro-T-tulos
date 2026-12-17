@@ -21,9 +21,9 @@ export function CaseDocuments({ data, call, download, downloadProvisional, reloa
   const base = `/cases/${data.id}`;
 
   return <section className="documents-panel">
-    <h4>Documentos del expediente</h4>
+    <h4>Archivos cargados en el portal</h4>
     {data.documents === undefined && <ActionForm label="Consultar documentos" run={reload}/>}
-    {data.documents?.length === 0 && !certificate && <p>No hay documentos registrados.</p>}
+    {data.documents?.length === 0 && !certificate && <p>Todavía no hay archivos cargados. Aquí aparecerán la resolución de SENESCYT, los documentos institucionales y la constancia de entrega.</p>}
     {documents.map(document => <div className="info-panel" key={document.id}>
       <strong>{labelFor(document)}</strong>
       <p>{document.file_name || document.id}{document.verification_status && ` · ${document.verification_status}`}</p>

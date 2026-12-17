@@ -60,7 +60,7 @@ from .modules.catalogo import (
 )
 from .modules.cripto.profiles import CryptoProfile
 from .modules.cripto.verifier import SignatureBundle, verify_document_signature
-from .modules.demo_academics import demo_evidence
+from .modules.demo_academics import demo_evidence, resolve_after_resubmission
 from .modules.identidad.authz import (
     ROLES,
     Accion,
@@ -409,7 +409,7 @@ class PostgresBackend:
             # Preferencia determinista por nombre de usuario; luego por correo.
             row = session.execute(
                 text(
-                    "SELECT id, usuario, password_hash, activo "
+                    "SELECT id, usuario, nombre_visible, password_hash, activo "
                     "FROM identidad.usuarios WHERE usuario = :u"
                 ),
                 {"u": usuario},
@@ -417,7 +417,7 @@ class PostgresBackend:
             if row is None:
                 row = session.execute(
                     text(
-                        "SELECT id, usuario, password_hash, activo "
+                        "SELECT id, usuario, nombre_visible, password_hash, activo "
                         "FROM identidad.usuarios WHERE correo = :u"
                     ),
                     {"u": usuario},
@@ -458,6 +458,7 @@ class PostgresBackend:
                 "role": role,
                 "user_id": uid,
                 "username": row["usuario"],
+                "display_name": row["nombre_visible"] or row["usuario"],
                 "access_token": token,
             }
 
@@ -912,21 +913,32 @@ class PostgresBackend:
                 raise HTTPException(409, "El expediente no tiene un impedimento registrado")
             etapa = str(revision[0])
             new_state = "SOLICITADO" if etapa == "curricular" else "CURRICULO_APROBADO"
+            # Con datos demo, el reingreso simula que el estudiante completó lo observado.
+            evidence = (
+                resolve_after_resubmission(row["evidencia_revision"], etapa)
+                if self.demo_academic_data else None
+            )
             session.execute(
                 text(
                     "UPDATE expedientes.expedientes "
                     "SET estado = :s, motivo = '', actualizado_en = now(), "
+                    "    evidencia_revision = COALESCE(CAST(:evidence AS jsonb), evidencia_revision), "
                     "    version = version + 1 WHERE id = CAST(:id AS uuid)"
                 ),
-                {"s": new_state, "id": cid},
+                {"s": new_state, "id": cid, "evidence": json.dumps(evidence) if evidence else None},
             )
+            datos: dict[str, Any] = {"etapa": etapa}
+            if note:
+                datos["nota"] = note
+            if evidence:
+                datos["evidencia_demo_actualizada"] = True
             append_event(
                 session,
                 tipo="reingreso",
                 actor_id=uid,
                 actor_rol=actor.rol,
                 expediente_id=cid,
-                datos={"etapa": etapa, **({"nota": note} if note else {})},
+                datos=datos,
             )
             session.commit()
             row = self._load_case(session, cid)
@@ -2288,7 +2300,8 @@ def _handoff_view(session: Session, cid: str, estado: str, actor_role: str) -> d
     """Contexto que deja un rol al siguiente: nota de reingreso y último turno cancelado."""
     view: dict[str, Any] = {}
     stage = _PENDING_REVIEW_STAGE.get(estado)
-    if stage and actor_role in ("director", "uar"):
+    # El director solo ve los reingresos que vuelven a su revisión curricular.
+    if stage and (actor_role == "uar" or (actor_role == "director" and stage == "curricular")):
         row = session.execute(_SQL_LAST_RESUBMISSION, {"e": cid}).mappings().first()
         if row is not None and row["stage"] == stage:
             view["resubmission"] = {

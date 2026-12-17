@@ -297,6 +297,11 @@ def test_detained_stage_and_resubmit_note(client):
     assert "resubmission" not in client.get(url, headers=student).json()
     client.post(url + "/review/curricular", json={"approved": True}, headers=headers("director"))
     assert "resubmission" not in client.get(url, headers=headers("uar")).json()
+    # Un reingreso que vuelve a la UAR no se muestra al director.
+    client.post(url + "/review/uar", json={"approved": False, "reason": "Acta ilegible"}, headers=headers("uar"))
+    client.post(url + "/resubmit", json={}, headers=student)
+    assert client.get(url, headers=headers("uar")).json()["resubmission"]["stage"] == "uar"
+    assert "resubmission" not in client.get(url, headers=headers("director")).json()
 
 
 def test_cancel_appointment_and_no_show_rules(client):

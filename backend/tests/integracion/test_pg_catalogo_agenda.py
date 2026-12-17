@@ -168,6 +168,8 @@ def test_etapa_detenida_y_nota_de_reingreso(db_engine, pg_client):
     assert client.get(f"/cases/{cid}", headers=h["est"]).json()["state"] == "CURRICULO_APROBADO"
     uar_pending = client.get(f"/cases/{cid}", headers=h["uar"]).json()["resubmission"]
     assert uar_pending == {**uar_pending, "stage": "uar", "note": "", "previous_reason": "Acta ilegible"}
+    # Ese reingreso vuelve a la UAR: el director ya no lo ve como pendiente suyo.
+    assert "resubmission" not in client.get(f"/cases/{cid}", headers=h["dir"]).json()
 
 
 def test_cancelacion_de_turno_y_cierre_con_citas(db_engine, pg_client):

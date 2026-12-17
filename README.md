@@ -23,7 +23,7 @@ Abrir `http://127.0.0.1:8080` (o `PUERTO_WEB` configurado en `.env`).
 - En cada carrera hay un expediente de `estudiante.cumple` y otro de `estudiante.pendiente`. En Medicina también hay un expediente sin malla (`estudiante.sin-datos`) y otro con malla completa al que le falta un acta (`estudiante.documentos`). Las cuentas `estudiante1`, `estudiante2`, `uar1`, `uar2` y `senescyt1` siguen disponibles.
 - El seed también publica cupos futuros de demostración en Sangolquí hasta el 31 de enero de 2027, de lunes a viernes de 07:00 a 16:00 (último turno 15:00–16:00). Respeta feriados, cierres y cupos existentes según el calendario configurado.
 - El seed conserva las decisiones previas al volver a ejecutarse. La evidencia de demostración queda almacenada por expediente y la API la entrega según el rol.
-- Las solicitudes nuevas de las cuentas sintéticas también guardan evidencia por carrera cuando está activo `ESPE_DEMO_ACADEMIC_DATA` (en Compose sigue `ESPE_SEED_DEMO` por defecto). Usa `estudiante1` para una malla completa o `estudiante2` para ver pendientes. Esta opción no genera datos para otras cuentas.
+- Las solicitudes nuevas de las cuentas sintéticas también guardan evidencia por carrera cuando está activo `ESPE_DEMO_ACADEMIC_DATA` (en Compose sigue `ESPE_SEED_DEMO` por defecto). Usa `estudiante1` para una malla completa o `estudiante2` para ver pendientes; si el director registra un impedimento y el estudiante reenvía la solicitud, la evidencia sintética se da por corregida para poder mostrar el flujo completo. Esta opción no genera datos para otras cuentas.
 - Para desarrollo local solo de infraestructura (`db` + `s3`): `docker compose up -d`.
 - Para detener y limpiar volúmenes: `docker compose --profile app down -v`.
 

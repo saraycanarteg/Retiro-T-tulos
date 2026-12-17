@@ -11,18 +11,25 @@ type Receipt = {
 };
 
 const CASE_ID = /^[A-Za-z0-9_-]+$/;
-const verificationLabels: Record<string, string> = {
-  VALIDA: 'Verificación válida',
-  FALLIDA: 'Verificación fallida',
-  PENDIENTE_REVOCACION: 'Pendiente de comprobar la revocación',
-  PENDIENTE: 'Verificación pendiente',
+// PENDIENTE_REVOCACION y otros estados nuevos se muestran con un nombre legible.
+const signatureNames: Record<string, string> = {
+  VALIDA: 'válida',
+  FALLIDA: 'no válida',
+  INVALIDA: 'no válida',
+  PENDIENTE: 'pendiente de verificación',
+  PENDIENTE_REVOCACION: 'pendiente de comprobar la revocación',
+  REVOCADO: 'revocada',
+  EXPIRADO: 'expirada',
 };
-const verificationLabel = (status: string) => verificationLabels[status] ?? 'Estado de verificación no disponible';
 
-function resolutionError(cause: unknown): string {
+/** Un ID equivocado es el error más común: se explica qué hacer en lugar del mensaje técnico. */
+function resolutionError(cause: unknown) {
   if (cause instanceof ApiError) {
-    if (cause.status === 404) return 'No encontramos esa petición. Revisa el identificador recibido de la UAR.';
-    if (cause.status === 409) return 'No se pudo registrar la resolución en el estado actual. Confirma con la UAR que la petición esté en legalización.';
+    if (cause.status === 404) return 'No existe una petición con ese ID. Revisa que esté completo o confírmalo con la UAR.';
+    if (cause.status === 409) {
+      if (/estado no habilitado/i.test(cause.message)) return 'Esa petición no está esperando una resolución de SENESCYT: puede que ya tenga una registrada o que siga en revisión. Confirma el ID con la UAR.';
+      return 'No se pudo registrar la resolución en el estado actual. Confirma con la UAR que la petición esté en legalización.';
+    }
     if (cause.status === 403) return 'Tu sesión no tiene permiso para registrar esta resolución. Inicia sesión nuevamente o consulta a la UAR.';
   }
   return errorMessage(cause);
@@ -118,9 +125,10 @@ export function SenescytView({ call }: Readonly<{ call: Call }>) {
       {confirmation && (
         <div className="info-panel" data-tour="resolution-receipt" role="status">
           <strong>Resolución registrada para {confirmation.id}</strong>
-          <p>Documento {confirmation.receipt.document.id} · {stateName(confirmation.receipt.state)}</p>
-          <p>{verificationLabel(confirmation.receipt.document.verification_status)}{confirmation.receipt.demo ? ' · Demostración' : ''}</p>
+          <p>Estado de la petición: {stateName(confirmation.receipt.state)}</p>
+          <p>Firma: {signatureNames[confirmation.receipt.document.verification_status] ?? confirmation.receipt.document.verification_status}{confirmation.receipt.demo ? ' (verificación de demostración)' : ''}</p>
           {confirmation.receipt.verification?.reason && <p>{confirmation.receipt.verification.reason}</p>}
+          {confirmation.receipt.state === 'PENDIENTE_CONFIRMACION_DEMO' && <p>La UAR confirmará cuándo el título está listo para retiro.</p>}
         </div>
       )}
     </section>

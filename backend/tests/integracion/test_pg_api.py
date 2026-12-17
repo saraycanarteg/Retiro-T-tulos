@@ -811,6 +811,7 @@ def test_login_acepta_contrato_del_frontend(db_engine, pg_client):
     assert body["role"] == "estudiante"
     assert body["user_id"] == uid
     assert body["username"] == "front_user"
+    assert body["display_name"] == "front_user"
     assert body["access_token"] == body["token"]
     assert body["rol"] == "estudiante"
     assert body["usuario"] == "front_user"
@@ -1130,3 +1131,43 @@ def test_evidencia_bloquea_aprobaciones_incompletas(db_engine, pg_client):
         "approved": True, "checked_documents": ["identidad", "historial", "acta"],
     }, headers=uar)
     assert response.status_code == 200, response.text
+
+
+def test_reingreso_demo_resuelve_lo_observado(db_engine, pg_client):
+    """Con datos demo, reenviar deja la evidencia sin pendientes y la revisión puede aprobarse."""
+    import json
+    from app.modules.demo_academics import demo_evidence
+
+    users = _users(db_engine)
+    _, student = _login(pg_client, "est1")
+    _, director = _login(pg_client, "dir1")
+    _, uar = _login(pg_client, "uar1")
+    career = "Ingeniería en Sistemas"
+    _assign_career_director(pg_client, uar, career, users["director"])
+    cid = pg_client.post("/cases", json={"career": career}, headers=student).json()["id"]
+    url = f"/cases/{cid}"
+    with db_engine.begin() as conn:
+        conn.execute(text(
+            "UPDATE expedientes.expedientes SET evidencia_revision = CAST(:e AS jsonb) "
+            "WHERE id = CAST(:id AS uuid)"
+        ), {"e": json.dumps(demo_evidence("estudiante2", career)), "id": cid})
+
+    observed = pg_client.post(url + "/review/curricular", json={"approved": False, "reason": "Falta Redes"}, headers=director)
+    assert observed.status_code == 200, observed.text
+    # Sin datos demo, el reingreso no toca la evidencia.
+    assert pg_client.post(url + "/resubmit", json={"note": "Ya aprobé"}, headers=student).status_code == 200
+    assert pg_client.get(url, headers=director).json()["review_evidence"]["academic_status"] == "pendiente"
+    assert pg_client.post(url + "/review/curricular", json={"approved": False, "reason": "Sigue Redes"}, headers=director).status_code == 200
+
+    pg_client.app.state.backend.demo_academic_data = True
+    assert pg_client.post(url + "/resubmit", json={"note": "Ahora sí"}, headers=student).status_code == 200
+    assert pg_client.get(url, headers=director).json()["review_evidence"]["academic_status"] == "cumple"
+    approved = pg_client.post(url + "/review/curricular", json={"approved": True}, headers=director)
+    assert approved.status_code == 200, approved.text
+    with db_engine.connect() as conn:
+        datos = conn.execute(text(
+            "SELECT datos FROM auditoria.eventos WHERE expediente_id = CAST(:id AS uuid) "
+            "AND tipo = 'reingreso' ORDER BY seq DESC LIMIT 1"
+        ), {"id": cid}).scalar_one()
+    assert datos["evidencia_demo_actualizada"] is True
+

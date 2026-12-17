@@ -221,3 +221,56 @@
 }
 
 .info-alert p { margin: 4px 0 0; line-height: 1.5; overflow-wrap: anywhere; }
+
+/* Avisos de la campana */
+.notification-count {
+  position: absolute;
+  top: 0;
+  right: -2px;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border: 2px solid #fff;
+  border-radius: 9px;
+  background: #c2410c;
+  color: #fff;
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 13px;
+  text-align: center;
+}
+
+.portal-updates li { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.portal-updates li.is-new { border-left: 3px solid var(--green); padding-left: 9px; }
+
+/* Filtro «Por atender / Todos» de la UAR */
+.list-filter { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 12px; }
+
+.chip {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: #fff;
+  color: #425166;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 6px 12px;
+}
+
+.chip.active { background: var(--navy); border-color: var(--navy); color: #fff; }
+
+.field-error { display: block; margin-top: 4px; color: #b42318; font-size: 11px; font-weight: 600; }
+.impediment-actions { display: flex; justify-content: flex-end; margin-top: 10px; }
+.approval-hint { margin: 10px 0 0; }
+
+/* Los avisos de éxito o error siguen visibles aunque la página esté desplazada. */
+.content-wrap > .alert { position: sticky; top: 79px; z-index: 9; box-shadow: 0 6px 18px rgba(0, 20, 40, .08); }
+
+@media (max-width: 640px) {
+  .next-step-banner { flex-wrap: wrap; }
+  .next-step-copy { flex-basis: calc(100% - 64px); }
+  .next-step-banner > .button { width: 100%; justify-content: center; }
+}
+
+/* Un clic selecciona el ID completo para copiarlo a mano. */
+.select-all { user-select: all; }

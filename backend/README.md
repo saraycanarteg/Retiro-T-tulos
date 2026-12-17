@@ -86,7 +86,8 @@ ser su dueño (transferencia por el DBA).
 - `POST /auth/login` acepta `{"usuario": ..., "password": ...}` o el alias
   `{"username": ..., "password": ...}` que envía `frontend/src/App.tsx`. Devuelve
   `{usuario, rol, token, expires_in}` y, por compatibilidad con el frontend,
-  también `{role, user_id, username, access_token}`; fija cookie `sesion`
+  también `{role, user_id, username, display_name, access_token}` (`display_name`
+  es `nombre_visible`, o el usuario si está vacío); fija cookie `sesion`
   (`HttpOnly`, `SameSite=Lax`, **`Secure` por defecto**). Enviar luego
   `Authorization: Bearer <access_token>` (o `token`) o la cookie. Para HTTP local
   sin TLS, iniciar con `ESPE_COOKIE_SECURE=0` (Bearer sigue funcionando).
@@ -172,8 +173,12 @@ ser su dueño (transferencia por el DBA).
   `SOLICITADO` (impedimento curricular) o `CURRICULO_APROBADO` (impedimento UAR)
   sin borrar revisiones ni historial. Admite `{"note": "..."}` opcional (máx. 500),
   que queda en el evento `reingreso` como `nota`. Mientras la revisión de esa etapa
-  esté pendiente, el expediente del director (curricular) o de la UAR (UAR) incluye
-  `resubmission` (`at`, `stage`, `note`, `previous_reason`).
+  esté pendiente, el expediente de la UAR (ambas etapas) o del director (solo la
+  curricular) incluye `resubmission` (`at`, `stage`, `note`, `previous_reason`).
+  Con `ESPE_DEMO_ACADEMIC_DATA=1`, el reingreso también marca como resuelto lo
+  observado en la evidencia sintética de esa etapa (materias y requisitos, o
+  documentos pendientes) y lo registra en el evento como `evidencia_demo_actualizada`;
+  sin esa opción la evidencia no cambia.
 - `POST /sites`, `POST /calendar/versions`, `POST /calendar/versions/{id}/publish`
   y `POST /calendar/closures` (con `fuente`): calendario anual versionado con
   feriados nacionales/provincia/cantón/sede, auditoría y validación de que un

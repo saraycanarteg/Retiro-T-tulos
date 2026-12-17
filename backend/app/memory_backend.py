@@ -926,7 +926,8 @@ def _handoff_view(case: Case, rol: str) -> dict[str, Any]:
     """Nota de reingreso para quien revisa y motivo del último turno cancelado."""
     view: dict[str, Any] = {}
     stage = _PENDING_REVIEW_STAGE.get(case.state)
-    if stage and rol in ("director", "uar"):
+    # El director solo ve los reingresos que vuelven a su revisión curricular.
+    if stage and (rol == "uar" or (rol == "director" and stage == "curricular")):
         resubmission = next((e for e in reversed(case.history) if e["action"] == "reingreso"), None)
         if resubmission is not None and resubmission.get("etapa") == stage:
             rejection = next(
