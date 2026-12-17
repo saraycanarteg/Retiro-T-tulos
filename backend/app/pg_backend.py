@@ -1025,6 +1025,7 @@ class PostgresBackend:
                     "media_type": data.media_type,
                     "storage_key": storage_key,
                     "verification_status": verification_status,
+                    "has_cryptographic_signature": data.signature_bundle is not None,
                 },
                 "state": new_state,
                 "demo": is_demo,
