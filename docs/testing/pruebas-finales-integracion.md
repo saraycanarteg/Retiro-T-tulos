@@ -26,20 +26,39 @@ Se hicieron tres ejecuciones. La 1 y la 2 fueron sobre `7d874e4` (rama del PR #9
 
 **Datos:** solo ficticios. Hay usuarios sintéticos (`estudiante1`, `estudiante2`, `director1`, `uar1`, `uar2`, `senescyt1`), una carrera de prueba, un calendario 2027 ficticio y documentos marcados como "FICTICIO / sin validez oficial". No se usaron servicios institucionales reales ni datos personales.
 
-**Entorno aislado:** proyecto Compose `retiro-e2e`, con puertos `127.0.0.1:18080` (web), `19009` (S3) y `15439` (BD). Las credenciales son aleatorias y están en un archivo de entorno temporal fuera del repositorio. Se crea y destruye sin afectar a otros entornos.
+**Entorno aislado:** proyecto Compose exclusivo con prefijo `retiro-e2e-`, con puertos `127.0.0.1:18080` (web), `19009` (S3) y `15439` (BD). Las credenciales son aleatorias y están en un archivo de entorno temporal fuera del repositorio.
 
-### Reproducción
+### Reproducción en PowerShell
 
-```bash
-cp .env.example .env            # completar con valores aleatorios (ver .env.example)
-docker compose --profile app up -d --build
-E2E_BASE_URL=http://127.0.0.1:8080 E2E_S3_URL=http://127.0.0.1:9009 \
-E2E_DEMO_PASSWORD="<ESPE_DEMO_PASSWORD>" E2E_COMPOSE="docker compose" \
-  python tests/e2e/pruebas_finales_integracion.py --report resultados.json
-docker compose --profile app down -v   # obligatorio: el escenario 6 altera datos a propósito
+Prepara un archivo nuevo fuera del repositorio a partir de `.env.example`.
+Completa sus contraseñas y claves con valores aleatorios de prueba y configura
+`PUERTO_WEB=18080`, `PUERTO_S3=19009`, `PUERTO_DB=15439` y `ESPE_SEED_DEMO=1`.
+Elige otro identificador de proyecto si ese nombre ya se usa para datos que deseas conservar.
+
+```powershell
+Copy-Item .env.example ../retiro-e2e.env -NoClobber
+# Edita ../retiro-e2e.env antes de continuar.
+docker compose -p retiro-e2e-pr12demo --env-file ../retiro-e2e.env --profile app up -d --build
+$env:E2E_COMPOSE = "docker compose -p retiro-e2e-pr12demo --env-file ../retiro-e2e.env"
+$env:E2E_BASE_URL = "http://127.0.0.1:18080"
+$env:E2E_S3_URL = "http://127.0.0.1:19009"
+$clave = Read-Host "ESPE_DEMO_PASSWORD del entorno E2E" -AsSecureString
+$env:E2E_DEMO_PASSWORD = [System.Net.NetworkCredential]::new("", $clave).Password
+python tests/e2e/pruebas_finales_integracion.py --entorno-desechable --report resultados.json
+Remove-Item Env:E2E_DEMO_PASSWORD
+docker compose -p retiro-e2e-pr12demo --env-file ../retiro-e2e.env --profile app stop
 ```
 
-> El escenario 6 sobrescribe un objeto en S3 y modifica un evento de auditoría para comprobar que se detecta. **Solo debe ejecutarse contra un entorno desechable.**
+El escenario 6 modifica datos de prueba deliberadamente. El indicador confirma
+que todo el proyecto es desechable. El script comprueba el proyecto, los puertos
+locales y los volúmenes antes de ejecutar la batería. La orden `stop` conserva
+los volúmenes. Revisa el proyecto y sus datos antes de eliminarlos por separado.
+
+Las comprobaciones del validador se pueden ejecutar sin levantar servicios.
+
+```powershell
+python -m unittest discover -s tests/e2e -p "test_entorno_desechable.py" -v
+```
 
 ## 2. Resumen de resultados
 
@@ -190,7 +209,9 @@ Tras las correcciones se destruyó el stack con sus volúmenes y se volvió a ej
 
 > Nota para reproducir: en `docker-compose.yml` la imagen `retiro-titulos-backend:local` se construye desde el servicio `init`, porque `backend` reutiliza esa imagen con `pull_policy: never`. Para probar código nuevo hay que usar `docker compose --profile app build init` o `up --build`. `build backend` no reconstruye nada.
 
-**Recomendación al equipo:** quien tenga una copia local en Windows anterior al PR #8 debe volver a obtener los `*.sh` (por ejemplo `git rm --cached -r . && git reset --hard`, o un clon nuevo) para que se aplique `eol=lf`. Si no, `docker compose` falla igual.
+**Recomendación al equipo:** para una copia de Windows anterior al PR #8,
+conserva primero los cambios locales y usa un clon nuevo para obtener los
+`*.sh` con finales LF según `.gitattributes`.
 
 ## 6. Limitaciones y funcionalidades no probadas
 

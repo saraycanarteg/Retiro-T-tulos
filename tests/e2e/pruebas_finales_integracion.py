@@ -33,6 +33,8 @@ from typing import Any
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
+from entorno_desechable import validar_entorno
+
 TZ = ZoneInfo("America/Guayaquil")
 BASE = os.environ.get("E2E_BASE_URL", "http://127.0.0.1:8080").rstrip("/")
 API = BASE + "/api"
@@ -166,7 +168,7 @@ class Runner:
         return [h["action"] for h in case.get("history", [])]
 
     def compose(self, *args: str, stdin: str | None = None) -> subprocess.CompletedProcess:
-        return subprocess.run([*COMPOSE, *args], input=stdin, capture_output=True,
+        return subprocess.run([*COMPOSE, "--profile", "app", *args], input=stdin, capture_output=True,
                               text=True, check=False, timeout=120)
 
     def advance_to_legalization(self, student: str) -> str:
@@ -557,7 +559,17 @@ class Runner:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--report", help="Ruta del JSON de resultados")
+    parser.add_argument("--entorno-desechable", action="store_true",
+                        help="Confirma que todo el proyecto Compose es desechable")
     args = parser.parse_args()
+    if not args.entorno_desechable:
+        print("Se requiere --entorno-desechable. No se ejecutaron pruebas.", file=sys.stderr)
+        return 2
+    try:
+        validar_entorno(COMPOSE, BASE, S3_URL)
+    except (ValueError, OSError, subprocess.SubprocessError, KeyError, IndexError) as exc:
+        print(f"Entorno E2E no validado: {exc}", file=sys.stderr)
+        return 2
     if not PASSWORD:
         print("Defina E2E_DEMO_PASSWORD", file=sys.stderr)
         return 2
