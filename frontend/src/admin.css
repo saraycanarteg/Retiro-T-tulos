@@ -198,3 +198,26 @@
   margin: .2rem 0 0;
   overflow-wrap: anywhere;
 }
+
+.table-badge {
+  margin-left: 0.5rem;
+  padding: 0.1rem 0.45rem;
+  border-radius: 999px;
+  background: #fff4d6;
+  color: #7a5200;
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.resubmission-note { margin: 0.75rem 0; }
+
+.closure-confirm { display: grid; gap: 0.75rem; }
+
+.info-alert {
+  align-items: flex-start;
+  background: #eef4fb;
+  border: 1px solid #d5e3f3;
+  color: #1d4472;
+}
+
+.info-alert p { margin: 4px 0 0; line-height: 1.5; overflow-wrap: anywhere; }

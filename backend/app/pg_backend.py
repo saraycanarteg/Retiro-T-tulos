@@ -39,7 +39,7 @@ from .modules.agenda.reservas import (
     MomentoCancelacionInvalido,
     MotivoRequerido,
     cancelar_cita,
-    cancelar_citas_por_cierre,
+    cancelar_citas_por_cierre, contar_citas_en_cierre,
     crear_cupo,
     listar_cupos_disponibles,
     reservar_cupo,
@@ -665,6 +665,7 @@ class PostgresBackend:
         }
         lifecycle = session.execute(_SQL_CASE_LIFECYCLE, {"e": cid}).mappings().one()
         result.update(_lifecycle_view(row["estado"], lifecycle, actor_role))
+        result.update(_handoff_view(session, cid, row["estado"], actor_role))
         if actor_role == "uar":
             recipient, certificate = self._delivery_info(session, cid)
             result.update(
@@ -776,6 +777,9 @@ class PostgresBackend:
                         recipient=r["recipient"],
                     )
                 item.update(_lifecycle_view(r["estado"], r, actor.rol))
+                if actor.rol != "uar":
+                    # La UAR lo consulta en el detalle: su listado llega a 200 expedientes.
+                    item.update(_handoff_view(session, item["id"], r["estado"], actor.rol))
                 items.append(item)
             return items
 
@@ -1920,6 +1924,13 @@ class PostgresBackend:
                 "cancelled_appointments": cancelled,
             }
 
+    def preview_closure(self, actor: Actor, data: Any) -> dict[str, Any]:
+        """Cuántos turnos cancelaría el cierre; no registra nada."""
+        self._authorize(actor, Accion.GESTIONAR_CUPOS)
+        with self.Session() as session:
+            preview = contar_citas_en_cierre(session, sede_nombre=data.site, dia=data.day)
+        return {"day": data.day, "site": data.site, **preview}
+
     def list_closures(self, actor: Actor) -> list[dict[str, Any]]:
         self._authorize(actor, Accion.GESTIONAR_CUPOS)
         with self.Session() as session:
@@ -2021,7 +2032,10 @@ class PostgresBackend:
                 raise HTTPException(404, "Expediente inexistente") from exc
             except (EstadoExpedienteInvalido, CitaNoActiva, MomentoCancelacionInvalido) as exc:
                 session.rollback()
-                raise HTTPException(409, str(exc)) from exc
+                detail = str(exc)
+                if actor.rol == "estudiante" and isinstance(exc, MomentoCancelacionInvalido):
+                    detail = exc.para_estudiante
+                raise HTTPException(409, detail) from exc
             append_event(
                 session,
                 tipo="inasistencia" if data.no_show else "cita_cancelada",
@@ -2235,3 +2249,60 @@ class PostgresBackend:
                 "state": "ENTREGADO",
                 "demo": False,
             }
+
+
+# --- Traspasos entre roles -------------------------------------------------
+# Se definen al final del módulo para no desplazar los hallazgos revisados de Semgrep.
+_SQL_LAST_RESUBMISSION = text(
+    "SELECT ev.ocurrido_en AS at, ev.datos->>'etapa' AS stage, ev.datos->>'nota' AS note, "
+    "       (SELECT r.motivo FROM expedientes.revisiones AS r "
+    "         WHERE r.expediente_id = ev.expediente_id AND r.aprobado IS FALSE "
+    "           AND r.etapa = ev.datos->>'etapa' "
+    "         ORDER BY r.creado_en DESC, r.id DESC LIMIT 1) AS previous_reason "
+    "FROM auditoria.eventos AS ev "
+    "WHERE ev.expediente_id = CAST(:e AS uuid) AND ev.tipo = 'reingreso' "
+    "ORDER BY ev.seq DESC LIMIT 1"
+)
+_SQL_LAST_CANCELLATION = text(
+    "SELECT ev.ocurrido_en AS at, ev.tipo, ev.actor_rol, "
+    "       ev.datos->>'motivo' AS reason, ev.datos->>'origen' AS origin "
+    "FROM auditoria.eventos AS ev "
+    "WHERE ev.expediente_id = CAST(:e AS uuid) "
+    "  AND ev.tipo IN ('cita_cancelada', 'inasistencia') "
+    "ORDER BY ev.seq DESC LIMIT 1"
+)
+# Etapa de revisión que espera cada estado tras un reingreso.
+_PENDING_REVIEW_STAGE = {"SOLICITADO": "curricular", "CURRICULO_APROBADO": "uar"}
+
+
+def _cancellation_kind(tipo: str, origin: str | None, actor_rol: str) -> str:
+    """cierre, inasistencia, estudiante o uar: quién o qué canceló el turno."""
+    if origin == "cierre":
+        return "cierre"
+    if tipo == "inasistencia":
+        return "inasistencia"
+    return "estudiante" if actor_rol == "estudiante" else "uar"
+
+
+def _handoff_view(session: Session, cid: str, estado: str, actor_role: str) -> dict[str, Any]:
+    """Contexto que deja un rol al siguiente: nota de reingreso y último turno cancelado."""
+    view: dict[str, Any] = {}
+    stage = _PENDING_REVIEW_STAGE.get(estado)
+    if stage and actor_role in ("director", "uar"):
+        row = session.execute(_SQL_LAST_RESUBMISSION, {"e": cid}).mappings().first()
+        if row is not None and row["stage"] == stage:
+            view["resubmission"] = {
+                "at": _iso(row["at"]),
+                "stage": stage,
+                "note": row["note"] or "",
+                "previous_reason": row["previous_reason"] or "",
+            }
+    if estado == "LISTO_PARA_RETIRO" and actor_role in ("estudiante", "uar"):
+        row = session.execute(_SQL_LAST_CANCELLATION, {"e": cid}).mappings().first()
+        if row is not None:
+            view["last_cancellation"] = {
+                "at": _iso(row["at"]),
+                "kind": _cancellation_kind(row["tipo"], row["origin"], row["actor_rol"]),
+                "reason": row["reason"] or "",
+            }
+    return view

@@ -3,8 +3,8 @@ import { Activity, ArrowDownToLine, CalendarDays, Check, Clock3, FileText, Plus,
 import { ApiError, asList, type Call, errorMessage, pdfToBase64 } from './api';
 import { CaseDocuments } from './CaseDocuments';
 import { DocumentChecklist } from './ReviewEvidence';
-import { type CaseData, detainedStageNames, prettyDate, type Recipient, type Slot, stateName } from './domain';
-import { type Act, AppointmentCard, BookingForm, CaseTable, Metric, ReasonForm } from './shared';
+import { type CancellationKind, type Career, type CaseData, detainedStageNames, prettyDate, type Recipient, type Slot, stateName } from './domain';
+import { type Act, AppointmentCard, appointmentStarted, BookingForm, CaseTable, Metric, ReasonForm, ResubmissionNote, useNow } from './shared';
 
 type Props = { page: string; cases: CaseData[]; slots: Slot[]; busy: boolean; act: Act; call: Call; setError: (message: string) => void; refreshSlots: () => Promise<void>; download: (caseId: string, documentId: string, name: string) => Promise<void>; downloadProvisional: (caseId: string) => Promise<void> };
 const deliveryStates = ['TURNO_AGENDADO', 'PENDIENTE_CONSTANCIA_ENTREGA'];
@@ -59,6 +59,7 @@ function CaseDetail({ data, slots, busy, call, run, loaded, error, onRetry, onCl
 }) {
   const [panel, setPanel] = useState<'correct' | 'reschedule' | 'cancel' | 'no-show' | null>(null);
   const [checked, setChecked] = useState<ReadonlySet<string>>(new Set());
+  const now = useNow();
   const evidence = data.review_evidence;
   const docs = evidence?.documents;
   const canApprove = loaded && (!docs || (docs.length > 0 && docs.every(item => item.status === 'disponible' && checked.has(item.id))));
@@ -72,6 +73,7 @@ function CaseDetail({ data, slots, busy, call, run, loaded, error, onRetry, onCl
   const post = (action: string, body: unknown, success: string) => void run(data, () => call(`/cases/${data.id}/${action}`, body), success);
   return <div className="uar-detail" data-tour="uar-case-detail"><div className="uar-detail-heading"><div><span className="case-id">{data.id}</span><h3>{data.student_username ?? data.student ?? 'Expediente seleccionado'}</h3><p>{data.career} · {stateName(data.state)}</p></div><button className="icon-button" onClick={onClose} aria-label="Cerrar detalle"><X size={18}/></button></div>
     <AppointmentCard data={data}/>
+    {data.resubmission && <ResubmissionNote data={data.resubmission}/>}
     {data.state === 'DETENIDO' && <p className="detail-note">En espera del estudiante{data.detained_stage ? ` (detenido en ${detainedStageNames[data.detained_stage].toLowerCase()})` : ''}. Motivo: {data.reason}</p>}
     {data.state === 'SOLICITADO' && <AssignDirector data={data} busy={busy} call={call} run={run}/>}
     {data.state === 'CURRICULO_APROBADO' && <>
@@ -85,16 +87,16 @@ function CaseDetail({ data, slots, busy, call, run, loaded, error, onRetry, onCl
         onClick={() => post('review/uar', { approved: true, reason: '', ...(docs ? { checked_documents: [...checked] } : {}) }, 'Revisión aprobada.')}><Check size={16}/> Aprobar revisión</button></div>)}
     {data.state === 'EN_LEGALIZACION' && <p className="detail-note">En espera de la resolución de SENESCYT.</p>}
     {data.state === 'PENDIENTE_CONFIRMACION_DEMO' && <div className="uar-actions"><button className="button button-primary" disabled={busy} data-tour="confirm-title" onClick={() => post('confirm', {}, 'El título se marcó como listo para retiro.')}><ShieldCheck size={16}/> Confirmar título listo</button></div>}
-    {data.state === 'LISTO_PARA_RETIRO' && <p className="detail-note">En espera de que el estudiante agende su retiro.</p>}
+    {data.state === 'LISTO_PARA_RETIRO' && <p className="detail-note">En espera de que el estudiante agende su retiro.{data.last_cancellation && ` Último turno: ${lastCancellationNames[data.last_cancellation.kind]} el ${prettyDate(data.last_cancellation.at)}. Motivo: ${data.last_cancellation.reason || '—'}`}</p>}
     {data.state === 'TURNO_AGENDADO' && (panel === 'reschedule'
-      ? <><h4 className="subheading">Reagendar turno</h4><BookingForm slots={slots} current busy={busy} onSubmit={(slotId, reason) => post('appointment', { slot_id: slotId, reason }, 'Turno reagendado.')}/><button className="text-button" onClick={() => setPanel(null)}>Volver a la entrega</button></>
+      ? <><h4 className="subheading">Reagendar turno</h4><BookingForm slots={slots} current busy={busy} emptyText="No hay cupos libres para reagendar. Publica uno en Agenda." onSubmit={(slotId, reason) => post('appointment', { slot_id: slotId, reason }, 'Turno reagendado. El estudiante verá la nueva fecha en su solicitud.')}/><button className="text-button" onClick={() => setPanel(null)}>Volver a la entrega</button></>
       : panel === 'cancel' || panel === 'no-show'
         ? <ReasonForm label={panel === 'no-show' ? 'Detalle de la inasistencia' : 'Motivo de la cancelación'} submitLabel={panel === 'no-show' ? 'Registrar inasistencia' : 'Cancelar turno'}
           placeholder={panel === 'no-show' ? 'Ej. el estudiante no se presentó a la hora indicada' : 'Ej. el estudiante pidió cancelar por teléfono'} busy={busy} onCancel={() => setPanel(null)}
           onSubmit={reason => post('appointment/cancel', { reason, no_show: panel === 'no-show' }, panel === 'no-show' ? 'Inasistencia registrada. El estudiante puede agendar otro turno.' : 'Turno cancelado. El cupo volvió a quedar disponible.')}/>
         : <><DeliveryForm data={data} busy={busy} call={call} run={run}/><div className="uar-actions">
           <button className="text-button" onClick={() => setPanel('reschedule')}>Reagendar turno</button>
-          {appointmentStarted(data)
+          {appointmentStarted(data, now)
             ? <button className="text-button" onClick={() => setPanel('no-show')}>Registrar inasistencia</button>
             : <button className="text-button" onClick={() => setPanel('cancel')}>Cancelar turno</button>}
         </div></>)}
@@ -102,8 +104,9 @@ function CaseDetail({ data, slots, busy, call, run, loaded, error, onRetry, onCl
   </div>;
 }
 
-// Pasada la hora del turno ya no cabe cancelarlo: solo registrar la inasistencia.
-const appointmentStarted = (data: CaseData) => Boolean(data.appointment_slot && Date.parse(data.appointment_slot.starts_at) <= Date.now());
+const lastCancellationNames: Record<CancellationKind, string> = {
+  estudiante: 'el estudiante lo canceló', uar: 'la UAR lo canceló', inasistencia: 'se registró la inasistencia', cierre: 'se canceló por cierre de sede',
+};
 
 type PanelProps = { data: CaseData; busy: boolean; call: Call; run: Run };
 type Director = { id: string; username: string; display_name: string };
@@ -112,15 +115,22 @@ function AssignDirector({ data, busy, call, run }: PanelProps) {
   const id = useId();
   const [director, setDirector] = useState('');
   const [directors, setDirectors] = useState<Director[]>([]);
-  // En modo memoria no hay cuentas: se mantiene el campo libre con el identificador demo.
-  useEffect(() => { call<unknown>('/directors').then(list => setDirectors(asList<Director>(list))).catch(() => setDirectors([])); }, []);
-  return <form className="stack-form" onSubmit={e => { e.preventDefault(); void run(data, () => call(`/careers/${encodeURIComponent(data.career)}/director`, { director_id: director.trim() }, 'PUT'), `Director asignado a ${data.career}.`); }}>
-    <p className="detail-note">En espera de la revisión curricular. Si la carrera no tiene director, asígnalo aquí.</p>
-    <label className="field-label" htmlFor={id}>{directors.length ? 'Director de carrera' : 'Identificador del director'}</label><div className="inline-field">
+  const [career, setCareer] = useState<Career | null>(null);
+  useEffect(() => {
+    // Sin cuentas de director (o si la consulta falla) queda el campo libre con el identificador.
+    call<unknown>('/directors').then(list => setDirectors(asList<Director>(list))).catch(() => setDirectors([]));
+    call<unknown>('/careers').then(list => setCareer(asList<Career>(list).find(item => item.name === data.career) ?? null)).catch(() => setCareer(null));
+  }, []);
+  const current = career?.director_id ? directors.find(item => item.id === career.director_id)?.display_name ?? career.director_username ?? career.director_id : null;
+  const chosen = directors.find(item => item.id === director)?.display_name ?? director.trim();
+  return <form className="stack-form" onSubmit={e => { e.preventDefault(); void run(data, () => call(`/careers/${encodeURIComponent(data.career)}/director`, { director_id: director.trim() }, 'PUT'), `${chosen} revisará las solicitudes de ${data.career}.`); }}>
+    <p className="detail-note">En espera de la revisión curricular. {current ? <>Director actual de {data.career}: <strong>{current}</strong>.</> : <>{data.career} todavía no tiene director: asígnalo para que revise la malla.</>}</p>
+    <label className="field-label" htmlFor={id}>{current ? 'Cambiar director de la carrera' : 'Director de la carrera'}</label><div className="inline-field">
       {directors.length
         ? <select id={id} className="form-control" value={director} onChange={e => setDirector(e.target.value)} required><option value="">Selecciona un director</option>{directors.map(item => <option key={item.id} value={item.id}>{item.display_name}{item.display_name !== item.username ? ` (${item.username})` : ''}</option>)}</select>
-        : <input id={id} className="form-control" value={director} onChange={e => setDirector(e.target.value)} placeholder="Lo ve el director al iniciar sesión" required/>}
-      <button type="submit" className="button button-outline" disabled={busy || !director.trim()}>Asignar a la carrera</button></div>
+        : <input id={id} className="form-control" value={director} onChange={e => setDirector(e.target.value)} placeholder="Identificador que aparece en Mi cuenta del director" required/>}
+      <button type="submit" className="button button-outline" disabled={busy || !director.trim()}>{current ? 'Cambiar director' : 'Asignar director'}</button></div>
+    <p className="field-hint">El cambio aplica a todas las solicitudes de {data.career}, no solo a esta.</p>
   </form>;
 }
 

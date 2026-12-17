@@ -151,20 +151,36 @@ test('administración UAR: registra sede y cierre, crea y publica un calendario 
   const version = { id: 'cal1', anio: 2027, version: 3, estado: 'borrador' };
   overrides['POST /sites'] = () => [200, { id: 'site1', nombre: 'Sangolquí' }];
   overrides['POST /calendar/closures'] = () => [201, { ok: true }];
+  overrides['POST /calendar/closures/preview'] = () => [200, { known_site: true, appointments: 0 }];
   overrides['POST /calendar/versions'] = () => [201, version];
   overrides['POST /calendar/versions/cal1/publish'] = () => [200, { ...version, estado: 'vigente' }];
   await user.click(await button('Calendario y sedes'));
   await user.type(screen.getByLabelText('Nombre de la sede', { exact: true, selector: 'input[name="nombre"]' }), 'Sangolquí');
   await user.click(await button('Guardar sede'));
   await screen.findByText('Sede guardada. ID: site1');
-  await user.type(screen.getByLabelText('Nombre de la sede', { exact: true, selector: 'input[name="site"]' }), 'Sangolquí');
-  await user.type(screen.getByLabelText('Día del cierre'), '2027-06-21');
-  await user.type(screen.getByLabelText('Motivo', { exact: true }), 'Mantenimiento');
-  await user.click(await button('Registrar cierre'));
+  const fillClosure = async (site: string) => {
+    await user.type(screen.getByLabelText('Sede', { exact: true }), site);
+    await user.type(screen.getByLabelText('Día del cierre'), '2027-06-21');
+    await user.type(screen.getByLabelText('Motivo (lo verán los estudiantes)'), 'Mantenimiento');
+    await user.click(await button('Revisar cierre'));
+  };
+  // Primero se ve el impacto; el cierre solo se registra al confirmar.
+  await fillClosure('Sangolquí');
+  await screen.findByText(/No hay turnos reservados en Sangolquí/);
+  await user.click(await button('Confirmar cierre'));
   await screen.findByText('Cierre registrado.');
+  overrides['POST /calendar/closures/preview'] = () => [200, { known_site: true, appointments: 1 }];
   overrides['POST /calendar/closures'] = () => [201, { cancelled_appointments: [{ case_id: 'c1', slot_id: 's1' }] }];
-  await user.click(await button('Registrar cierre'));
-  await screen.findByText(/Se cancelaron 1 turno\(s\)/);
+  await fillClosure('Sangolquí');
+  await screen.findByText(/Se cancelarán 1 turno\(s\) reservados en Sangolquí/);
+  await user.click(await button('Confirmar cierre y cancelar 1 turno(s)'));
+  await screen.findByText(/Se cancelaron 1 turno\(s\); los estudiantes verán el motivo/);
+  // Una sede mal escrita no se puede confirmar.
+  overrides['POST /calendar/closures/preview'] = () => [200, { known_site: false, appointments: 0 }];
+  await fillClosure('Sangolqui');
+  await screen.findByText(/No existe una sede llamada «Sangolqui»/);
+  expect(screen.queryByRole('button', { name: /Confirmar cierre/ })).toBeNull();
+  await user.click(await button('Volver y corregir'));
   const year = screen.getByLabelText('Año', { exact: true });
   await user.clear(year);
   await user.type(year, '2027');
@@ -184,8 +200,11 @@ test('administración UAR: registra sede y cierre, crea y publica un calendario 
   await screen.findByText('Versión 3 del año 2027 publicada.');
   expect(posts()).toEqual([
     { method: 'POST', path: '/sites', body: expect.objectContaining({ nombre: 'Sangolquí', hora_apertura: '07:00', hora_cierre: '16:00' }) },
+    { method: 'POST', path: '/calendar/closures/preview', body: { site: 'Sangolquí', day: '2027-06-21' } },
     { method: 'POST', path: '/calendar/closures', body: { site: 'Sangolquí', day: '2027-06-21', reason: 'Mantenimiento', fuente: 'manual' } },
+    { method: 'POST', path: '/calendar/closures/preview', body: { site: 'Sangolquí', day: '2027-06-21' } },
     { method: 'POST', path: '/calendar/closures', body: { site: 'Sangolquí', day: '2027-06-21', reason: 'Mantenimiento', fuente: 'manual' } },
+    { method: 'POST', path: '/calendar/closures/preview', body: { site: 'Sangolqui', day: '2027-06-21' } },
     { method: 'POST', path: '/calendar/versions', body: { anio: 2027, fuente: 'Calendario de pruebas', feriados: [
       { fecha: '2027-07-14', tipo: 'local', ambito: 'canton', motivo: 'Fundación', provincia: 'Pichincha', canton: 'Rumiñahui', sede_id: null },
     ] } },
@@ -273,11 +292,16 @@ test('turno: la UAR registra la inasistencia solo cuando ya pasó la hora', asyn
 
 test('UAR: asigna el director eligiéndolo de la lista de cuentas', async () => {
   overrides['GET /directors'] = () => [200, [{ id: 'd-uuid', username: 'director.civil', display_name: 'Directora Civil' }]];
+  overrides['GET /careers'] = () => [200, [{ name: 'Medicina', ces_estado: 'vigente', director_id: 'd-old', director_username: 'director.anterior' }]];
   const user = open('uar', baseCase('SOLICITADO'));
   await user.click(await button(/Ver expediente/));
-  await user.selectOptions(await screen.findByLabelText('Director de carrera'), 'd-uuid');
-  await user.click(await button('Asignar a la carrera'));
+  // Se ve quién dirige hoy la carrera y que el cambio afecta a todas sus solicitudes.
+  await screen.findByText('director.anterior');
+  screen.getByText(/aplica a todas las solicitudes de Medicina/);
+  await user.selectOptions(await screen.findByLabelText('Cambiar director de la carrera'), 'd-uuid');
+  await user.click(await button('Cambiar director'));
   await waitFor(() => expect(posts()).toEqual([{ method: 'PUT', path: '/careers/Medicina/director', body: { director_id: 'd-uuid' } }]));
+  await screen.findByText('Directora Civil revisará las solicitudes de Medicina.');
 });
 
 test('administración UAR: registra una carrera con su estado CES y la lista', async () => {
@@ -291,12 +315,31 @@ test('administración UAR: registra una carrera con su estado CES y la lista', a
   const user = open('uar', baseCase('SOLICITADO'));
   await user.click(await button('Carreras'));
   await screen.findByText('director1');
-  await user.type(screen.getByLabelText('Nombre de la carrera'), 'Carrera antigua');
+  // Una carrera existente no se vuelve a teclear: se elige de la lista.
+  await user.type(screen.getByLabelText('Nombre de la nueva carrera'), 'medicina');
+  await user.click(await button('Registrar carrera'));
+  await screen.findByText(/«Medicina» ya está en el catálogo/);
+  await user.clear(screen.getByLabelText('Nombre de la nueva carrera'));
+  await user.type(screen.getByLabelText('Nombre de la nueva carrera'), 'Carrera antigua');
   await user.selectOptions(screen.getByLabelText('Estado CES'), 'no_vigente');
-  await user.click(await button('Guardar carrera'));
+  await user.click(await button('Registrar carrera'));
   await screen.findByText('Carrera antigua: No vigente (sin emisión).');
   expect(await screen.findByText('Sin asignar')).toBeTruthy();
   expect(posts()).toEqual([{ method: 'PUT', path: '/careers/Carrera%20antigua', body: { ces_estado: 'no_vigente' } }]);
+  expect((screen.getByLabelText('Carrera') as HTMLSelectElement).value).toBe('Carrera antigua');
+});
+
+test('administración UAR: asigna el director desde el catálogo de carreras', async () => {
+  overrides['GET /careers'] = () => [200, [{ id: 'k1', name: 'Medicina', ces_estado: 'vigente', eligible: true, director_id: null, director_username: null }]];
+  overrides['GET /directors'] = () => [200, [{ id: 'd-uuid', username: 'director.med', display_name: 'Directora Medicina' }]];
+  const user = open('uar', baseCase('SOLICITADO'));
+  await user.click(await button('Carreras'));
+  await user.click(await button('Editar'));
+  await screen.findByText(/Actual: Sin asignar/);
+  await user.selectOptions(screen.getByLabelText('Director'), 'd-uuid');
+  await user.click(await button('Asignar director'));
+  await screen.findByText('Directora Medicina revisará las solicitudes de Medicina.');
+  expect(posts()).toEqual([{ method: 'PUT', path: '/careers/Medicina/director', body: { director_id: 'd-uuid' } }]);
 });
 
 test('impedimento: muestra el motivo y permite reenviar', async () => {
@@ -496,4 +539,50 @@ test('sesión vencida: vuelve al inicio de sesión y borra el token', async () =
   await screen.findByText('Tu sesión terminó. Inicia sesión nuevamente.');
   await button(/Iniciar sesión/);
   expect(sessionStorage.getItem('portal-access-token')).toBeNull();
+});
+
+test('solicitud: un rechazo de la API se muestra dentro del formulario', async () => {
+  overrides['GET /careers'] = () => [200, [{ name: 'Medicina', ces_estado: 'vigente' }]];
+  overrides['POST /cases'] = () => [409, { detail: 'Ya tienes una solicitud activa para esta carrera' }];
+  const user = open('estudiante', baseCase('SOLICITADO'));
+  await user.click(await button('Nueva solicitud'));
+  await user.selectOptions(await screen.findByLabelText('Carrera'), 'Medicina');
+  await user.click(await button(/Enviar solicitud/));
+  const dialog = await screen.findByRole('dialog');
+  await within(dialog).findByText('Ya tienes una solicitud activa para esta carrera');
+});
+
+test('turno cancelado: el estudiante ve quién lo canceló y el motivo', async () => {
+  const user = open('estudiante', baseCase('LISTO_PARA_RETIRO', {
+    last_cancellation: { at: '2027-02-10T15:00:00Z', kind: 'cierre', reason: 'Cierre de sede: mantenimiento' },
+  }));
+  await screen.findByText(/Tu turno se canceló porque la sede no atenderá ese día/);
+  screen.getByText('Motivo: Cierre de sede: mantenimiento');
+  await user.click(await button('Agendar retiro'));
+  await screen.findByText(/Elige un nuevo turno/);
+});
+
+test('turno ya iniciado: el estudiante no ve la opción de cancelar', async () => {
+  const past = { ...slotA, starts_at: '2020-03-01T13:00:00Z' };
+  const user = open('estudiante', baseCase('TURNO_AGENDADO', { appointment: 's1', appointment_slot: past }));
+  await user.click(await button('Agendar retiro'));
+  await screen.findByText(/Tu turno ya comenzó, así que no se puede cancelar/);
+  expect(screen.queryByRole('button', { name: /Cancelar mi turno/ })).toBeNull();
+});
+
+test('reingreso: el director ve la nota del estudiante y el motivo anterior', async () => {
+  const resubmission = { at: '2027-02-10T15:00:00Z', stage: 'curricular' as const, note: 'Ya aprobé Control', previous_reason: 'Falta aprobar Control' };
+  const user = open('director', baseCase('SOLICITADO', { resubmission }));
+  await screen.findByText('Reenviada');
+  await user.click(await button(/Ver expediente/));
+  await screen.findByText('Nota del estudiante: Ya aprobé Control');
+  screen.getByText('Motivo anterior: Falta aprobar Control');
+});
+
+test('reingreso: la UAR ve la corrección del estudiante en el detalle', async () => {
+  const resubmission = { at: '2027-02-10T15:00:00Z', stage: 'uar' as const, note: '', previous_reason: 'Acta ilegible' };
+  const user = open('uar', baseCase('CURRICULO_APROBADO', { resubmission }));
+  await user.click(await button(/Ver expediente/));
+  await screen.findByText('Motivo anterior: Acta ilegible');
+  screen.getByText('El estudiante no dejó una nota.');
 });
