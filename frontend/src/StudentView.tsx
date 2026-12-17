@@ -1,7 +1,7 @@
 import { useId, useState } from 'react';
 import { Activity, ArrowRight, CalendarDays, CalendarX, Check, Clock3, FileCheck2, FileText, Plus } from 'lucide-react';
 import type { Call } from './api';
-import { canBook, cancellationNames, type CaseData, detainedStageNames, guideFor, type LastCancellation, prettyDate, progressOf, type Slot, stateName, steps } from './domain';
+import { canBook, cancellationNames, cancellationReason, type CaseData, detainedStageNames, guideFor, type LastCancellation, prettyDate, progressOf, type Slot, stateName, steps } from './domain';
 import { type Act, AppointmentCard, appointmentStarted, BookingForm, Metric, ReasonForm, useNow, WithdrawalInfo } from './shared';
 
 type Props = { page: string; cases: CaseData[]; caseData: CaseData | null; slots: Slot[]; busy: boolean; act: Act; call: Call; selectCase: (id: string) => void; setPage: (page: string) => void; openRequest: () => void; openProvisional: () => void };
@@ -68,7 +68,7 @@ function Impediment({ data, busy, onResubmit }: { data: CaseData; busy: boolean;
 function CancellationNotice({ data }: { data: LastCancellation }) {
   return <div className="alert info-alert" role="status"><CalendarX size={18}/><div>
     <strong>{cancellationNames[data.kind]} ({prettyDate(data.at)})</strong>
-    {data.reason && <p>Motivo: {data.reason}</p>}
+    {cancellationReason(data) && <p>Motivo: {cancellationReason(data)}</p>}
     <p>Elige un nuevo turno para retirar tu título.</p>
   </div></div>;
 }

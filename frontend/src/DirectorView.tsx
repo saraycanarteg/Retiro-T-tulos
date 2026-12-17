@@ -29,7 +29,8 @@ export function DirectorView({ cases, userId, busy, act, call }: { cases: CaseDa
   const canApprove = Boolean(details) && (academicStatus === undefined || academicStatus === 'cumple');
   const review = async (c: CaseData, approved: boolean, reason = '') => {
     const done = await act(async () => { await call(`/cases/${c.id}/review/curricular`, { approved, reason }); }, approved ? 'Cumplimiento curricular registrado.' : 'Impedimento registrado. El estudiante verá el motivo.');
-    if (done) setRejecting(false);
+    // Cerrar el modal deja visible el aviso de éxito, que se muestra en la página.
+    if (done) select(null);
   };
   const pending = cases.filter(c => c.state === 'SOLICITADO').length;
   const firstPending = cases.find(c => c.state === 'SOLICITADO');
@@ -41,10 +42,10 @@ export function DirectorView({ cases, userId, busy, act, call }: { cases: CaseDa
       {cases.length ? <CaseTable cases={cases} onSelect={c => select(c.id)}/> : <div className="empty-inline"><p>No tienes solicitudes por revisar. La UAR asigna los directores desde el catálogo de carreras; si esperabas ver alguna, pídele que confirme tu asignación. Tu identificador:</p><code className="case-id">{userId}</code></div>}
       {selected && <Modal eyebrow="REVISIÓN CURRICULAR" title={selected.career} className="curriculum-modal" onClose={() => select(null)} tour="director-review"><div className="uar-detail" data-tour="director-review"><div className="uar-detail-heading"><div><span className="case-id">{selected.id}</span><p>{stateName(selected.state)}</p></div></div>
         <div className="summary-fields"><div><span>Fecha de solicitud</span><strong>{prettyDate(selected.created_at)}</strong></div><div><span>Última actualización</span><strong>{prettyDate(selected.updated_at ?? selected.created_at)}</strong></div></div>
+        {selected.resubmission && <ResubmissionNote data={selected.resubmission}/>}
         {details && <CurriculumEvidence evidence={details.review_evidence}/>}
         {!details && !error && <p role="status">Consultando la malla curricular…</p>}
         {error && <div className="alert error-alert" role="alert"><span>{error}</span><button type="button" onClick={() => select(selected.id)}>Reintentar</button></div>}
-        {selected.resubmission && <ResubmissionNote data={selected.resubmission}/>}
         {selected.reason && <p className="detail-note">Motivo registrado: {selected.reason}</p>}
         {selected.state !== 'SOLICITADO' ? <p className="detail-note">Este expediente no requiere una acción tuya.</p>
           : rejecting ? <ReasonForm label="Impedimento curricular" submitLabel="Registrar impedimento" placeholder="Describe qué requisito falta y cómo corregirlo" busy={busy} onCancel={() => setRejecting(false)} onSubmit={reason => void review(selected, false, reason)}/>

@@ -3,7 +3,7 @@ import { Activity, ArrowDownToLine, CalendarDays, Check, Clock3, FileText, Plus,
 import { ApiError, asList, type Call, errorMessage, pdfToBase64 } from './api';
 import { CaseDocuments } from './CaseDocuments';
 import { DocumentChecklist } from './ReviewEvidence';
-import { type CancellationKind, type Career, type CaseData, detainedStageNames, prettyDate, type Recipient, type Slot, stateName } from './domain';
+import { type CancellationKind, cancellationReason, type Career, type CaseData, detainedStageNames, prettyDate, type Recipient, type Slot, stateName } from './domain';
 import { type Act, AppointmentCard, appointmentStarted, BookingForm, CaseTable, Metric, ReasonForm, ResubmissionNote, useNow } from './shared';
 
 type Props = { page: string; cases: CaseData[]; slots: Slot[]; busy: boolean; act: Act; call: Call; setError: (message: string) => void; refreshSlots: () => Promise<void>; download: (caseId: string, documentId: string, name: string) => Promise<void>; downloadProvisional: (caseId: string) => Promise<void> };
@@ -87,7 +87,7 @@ function CaseDetail({ data, slots, busy, call, run, loaded, error, onRetry, onCl
         onClick={() => post('review/uar', { approved: true, reason: '', ...(docs ? { checked_documents: [...checked] } : {}) }, 'Revisión aprobada.')}><Check size={16}/> Aprobar revisión</button></div>)}
     {data.state === 'EN_LEGALIZACION' && <p className="detail-note">En espera de la resolución de SENESCYT.</p>}
     {data.state === 'PENDIENTE_CONFIRMACION_DEMO' && <div className="uar-actions"><button className="button button-primary" disabled={busy} data-tour="confirm-title" onClick={() => post('confirm', {}, 'El título se marcó como listo para retiro.')}><ShieldCheck size={16}/> Confirmar título listo</button></div>}
-    {data.state === 'LISTO_PARA_RETIRO' && <p className="detail-note">En espera de que el estudiante agende su retiro.{data.last_cancellation && ` Último turno: ${lastCancellationNames[data.last_cancellation.kind]} el ${prettyDate(data.last_cancellation.at)}. Motivo: ${data.last_cancellation.reason || '—'}`}</p>}
+    {data.state === 'LISTO_PARA_RETIRO' && <p className="detail-note">En espera de que el estudiante agende su retiro.{data.last_cancellation && ` Último turno: ${lastCancellationNames[data.last_cancellation.kind]} el ${prettyDate(data.last_cancellation.at)}. Motivo: ${cancellationReason(data.last_cancellation) || '—'}`}</p>}
     {data.state === 'TURNO_AGENDADO' && (panel === 'reschedule'
       ? <><h4 className="subheading">Reagendar turno</h4><BookingForm slots={slots} current busy={busy} emptyText="No hay cupos libres para reagendar. Publica uno en Agenda." onSubmit={(slotId, reason) => post('appointment', { slot_id: slotId, reason }, 'Turno reagendado. El estudiante verá la nueva fecha en su solicitud.')}/><button className="text-button" onClick={() => setPanel(null)}>Volver a la entrega</button></>
       : panel === 'cancel' || panel === 'no-show'

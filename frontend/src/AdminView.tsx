@@ -188,7 +188,8 @@ function ClosureForm({ call, sites, onSaved }: Readonly<{ call: Call; sites: Sav
   const [formKey, setFormKey] = useState(0);
   const [saved, setSaved] = useState('');
   if (draft && preview) {
-    const back = () => { setDraft(null); setPreview(null); };
+    // Volver conserva lo escrito para corregir solo el dato equivocado.
+    const back = () => setPreview(null);
     return <div className="closure-confirm">
       {preview.known_site
         ? <p className={`alert ${preview.appointments ? 'error-alert' : 'info-alert'}`} role="status">
@@ -200,7 +201,8 @@ function ClosureForm({ call, sites, onSaved }: Readonly<{ call: Call; sites: Sav
       {preview.known_site && <ActionForm label={preview.appointments ? `Confirmar cierre y cancelar ${preview.appointments} turno(s)` : 'Confirmar cierre'} run={async () => {
         const result = await call<ClosureResult>('/calendar/closures', draft);
         await onSaved();
-        back();
+        setDraft(null);
+        setPreview(null);
         setFormKey(key => key + 1);
         const cancelled = result?.cancelled_appointments?.length ?? 0;
         setSaved(cancelled

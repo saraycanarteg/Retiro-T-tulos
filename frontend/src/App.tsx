@@ -43,6 +43,9 @@ const adminPageDescriptions: Record<string, string> = {
   'Auditoría': 'Revisa la integridad de los eventos y el estado del servicio.',
 };
 const homePage = (role: Role) => navigationByRole[role][0].name;
+// Con varias solicitudes, se abre primero la que espera algo del estudiante.
+const attentionStates = ['DETENIDO', 'LISTO_PARA_RETIRO', 'TURNO_AGENDADO'];
+const needsAttention = (cases: CaseData[]) => attentionStates.map(state => cases.find(c => c.state === state)).find(Boolean);
 const storedRole = (): Role => {
   const role = sessionStorage.getItem('portal-demo-role');
   return role && Object.hasOwn(roleText, role) ? role as Role : 'estudiante';
@@ -68,7 +71,7 @@ export default function App() {
   const resumeTutorial = useRef(false);
   const isRealSession = Boolean(sessionStorage.getItem('portal-access-token'));
   const navigation = navigationByRole[role];
-  const caseData = cases.find(c => c.id === caseId) ?? cases[0] ?? null;
+  const caseData = cases.find(c => c.id === caseId) ?? needsAttention(cases) ?? cases[0] ?? null;
 
   const closeModal = () => setModal(null);
   const openRequest = () => {

@@ -181,6 +181,9 @@ test('administración UAR: registra sede y cierre, crea y publica un calendario 
   await screen.findByText(/No existe una sede llamada «Sangolqui»/);
   expect(screen.queryByRole('button', { name: /Confirmar cierre/ })).toBeNull();
   await user.click(await button('Volver y corregir'));
+  // Al volver se conserva lo escrito: solo hay que corregir la sede.
+  expect((screen.getByLabelText('Sede', { exact: true }) as HTMLInputElement).value).toBe('Sangolqui');
+  expect((screen.getByLabelText('Motivo (lo verán los estudiantes)') as HTMLInputElement).value).toBe('Mantenimiento');
   const year = screen.getByLabelText('Año', { exact: true });
   await user.clear(year);
   await user.type(year, '2027');
@@ -387,6 +390,7 @@ test('revisión curricular: el director aprueba y no puede subir archivos', asyn
   await user.click(await button(/Cumple la malla curricular/));
   await screen.findByText('Cumplimiento curricular registrado.');
   expect(posts()).toEqual([{ method: 'POST', path: '/cases/c1/review/curricular', body: { approved: true, reason: '' } }]);
+  expect(screen.queryByRole('dialog')).toBeNull();
   expect(screen.queryByRole('button', { name: /Cumple la malla curricular/ })).toBeNull();
 });
 
@@ -594,7 +598,7 @@ test('turno cancelado: el estudiante ve quién lo canceló y el motivo', async (
     last_cancellation: { at: '2027-02-10T15:00:00Z', kind: 'cierre', reason: 'Cierre de sede: mantenimiento' },
   }));
   await screen.findByText(/Tu turno se canceló porque la sede no atenderá ese día/);
-  screen.getByText('Motivo: Cierre de sede: mantenimiento');
+  screen.getByText('Motivo: mantenimiento');
   await user.click(await button('Agendar retiro'));
   await screen.findByText(/Elige un nuevo turno/);
 });
@@ -622,4 +626,12 @@ test('reingreso: la UAR ve la corrección del estudiante en el detalle', async (
   await user.click(await button(/Ver expediente/));
   await screen.findByText('Motivo anterior: Acta ilegible');
   screen.getByText('El estudiante no dejó una nota.');
+});
+
+test('varias solicitudes: el estudiante ve primero la que espera una acción suya', async () => {
+  const waiting = baseCase('SOLICITADO', { id: 'c0', career: 'Ingeniería Civil' });
+  overrides['GET /cases'] = () => [200, [waiting, baseCase('DETENIDO', { reason: 'Falta el acta de grado', detained_stage: 'uar' })]];
+  open('estudiante', waiting);
+  await screen.findByText(/Falta el acta de grado/);
+  expect((screen.getByLabelText('Solicitud') as HTMLSelectElement).value).toBe('c1');
 });

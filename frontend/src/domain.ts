@@ -52,6 +52,8 @@ export const cancellationNames: Record<CancellationKind, string> = {
   inasistencia: 'La UAR registró que no asististe a tu turno',
   cierre: 'Tu turno se canceló porque la sede no atenderá ese día',
 };
+// El backend antepone «Cierre de sede: » al motivo; el aviso ya lo dice.
+export const cancellationReason = (data: LastCancellation) => data.kind === 'cierre' ? data.reason.replace(/^Cierre de sede:\s*/, '') : data.reason;
 export type CesStatus = 'vigente' | 'no_vigente_habilitado' | 'no_vigente';
 export type Career = {
   id?: string; name: string; ces_estado: CesStatus; eligible?: boolean;
