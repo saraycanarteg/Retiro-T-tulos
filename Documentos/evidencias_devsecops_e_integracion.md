@@ -9,12 +9,19 @@ Este documento consolida la evidencia de Lazo para el riesgo **R-16** y los trat
 
 | Fuente | Estado | Ubicación |
 |---|---|---|
-| Pipeline DevSecOps endurecido | PR abierto, pendiente de revisión | [PR #9](https://github.com/saraycanarteg/Retiro-T-tulos/pull/9) · `.github/workflows/ci.yml`, `docs/devsecops/` |
-| Ejecución de CI sobre el PR #9 (commit `3f4e9f4`) | Completada | [Run 49945958689](https://github.com/saraycanarteg/Retiro-T-tulos/actions/runs/49945958689) |
+| Pipeline DevSecOps endurecido | Integrado en `main` por PR #9 | [PR #9](https://github.com/saraycanarteg/Retiro-T-tulos/pull/9) · `.github/workflows/ci.yml`, `docs/devsecops/` |
+| CI histórico del PR #9 (commit `3f4e9f4`) | Completado, gate fallido por Trivy | [Run 49945958689](https://github.com/saraycanarteg/Retiro-T-tulos/actions/runs/49945958689) |
+| CI tras actualizar la imagen del backend (commit `273d8e0`) | Trivy y gate aprobados | [Run 49952533780](https://github.com/saraycanarteg/Retiro-T-tulos/actions/runs/49952533780) |
+| CI del merge del #9 en `main` | Aprobado | [Run 49953377106](https://github.com/saraycanarteg/Retiro-T-tulos/actions/runs/49953377106) |
 | Bootstrap de políticas confiables | Integrado en `main` (PR #7) | `scripts/devsecops/` |
-| Pruebas finales de integración L3–L4 | PR abierto, checks en verde | [PR #12](https://github.com/saraycanarteg/Retiro-T-tulos/pull/12) · `docs/testing/pruebas-finales-integracion.md` |
+| Pruebas finales de integración L3–L4 | Integradas en `main` por PR #12 | [PR #12](https://github.com/saraycanarteg/Retiro-T-tulos/pull/12) · `docs/testing/pruebas-finales-integracion.md` |
+| CI del PR #12 corregido | Aprobado | [Run 49956772001](https://github.com/saraycanarteg/Retiro-T-tulos/actions/runs/49956772001) |
+| CI del merge del #12 en `main` (`e11ab67`) | Aprobado | [Run 49957095201](https://github.com/saraycanarteg/Retiro-T-tulos/actions/runs/49957095201) |
 
-Hasta que se integren los PR #9 y #12, las rutas `docs/devsecops/`, `docs/testing/` y el nuevo `ci.yml` existen solo en esas ramas.
+La ejecución E2E de 86 comprobaciones corresponde a `ada1a39`, anterior
+al merge del #9. La corrección del #12 añadió validación del entorno desechable;
+sus cinco pruebas unitarias pasaron localmente. El CI del PR cubre la suite
+habitual, mientras que la batería E2E requiere el entorno aislado del informe.
 
 ## Ejecución reproducible
 
@@ -34,7 +41,7 @@ python tests/e2e/pruebas_finales_integracion.py --report resultados.json
 
 Resultado sobre `main` @ `ada1a39`: **7/7 escenarios, 86/86 comprobaciones PASS**.
 
-## Resultado de CI en el PR #9 (commit `3f4e9f4`)
+## Resultado histórico de CI en el PR #9 (commit `3f4e9f4`)
 
 | Job | Resultado | Detalle |
 |---|---|---|
@@ -49,6 +56,10 @@ Resultado sobre `main` @ `ada1a39`: **7/7 escenarios, 86/86 comprobaciones PASS*
 | Trivy configuración e imágenes | ❌ | Imagen backend (Debian 13.8): 49 HIGH y 21 UNKNOWN; ningún CRITICAL |
 | DevSecOps gate | ❌ | Bloquea por `container-security` (Trivy), como exige la política |
 
+Tras cambiar la imagen base del backend a Alpine, Trivy y el gate pasaron
+en `273d8e0` y en el CI del merge a `main`. El resultado anterior se conserva
+como evidencia histórica del bloqueo.
+
 ## Trazabilidad de riesgos y tratamientos de Lazo
 
 ### R-16 — Plataforma / CI-CD (compromiso de dependencias o del pipeline)
@@ -62,12 +73,15 @@ Resultado sobre `main` @ `ada1a39`: **7/7 escenarios, 86/86 comprobaciones PASS*
 | Secretos OIDC / vault de corta duración | El pipeline no usa secretos del repositorio. Las credenciales S3 de integración se generan aleatoriamente por ejecución y se enmascaran | ✅ No aplica por ahora: no hay despliegue. Pasa a ser obligatorio si se añade un despliegue |
 | Detección de secretos | Gitleaks con configuración confiable, sin `.gitleaksignore` del PR, `--redact=100` | ✅ Implementado y en verde |
 | Análisis estático | Semgrep (`p/python`, `p/typescript`) sin `nosem` ni `.semgrepignore` del PR; bloquea severidad ERROR no revisada | ✅ Implementado y en verde |
-| Imágenes de contenedor | Trivy sobre configuración, imágenes construidas y secretos en imágenes | ⚠️ Implementado; **bloquea** por CVE de la imagen base del backend |
+| Imágenes de contenedor | Trivy sobre configuración, imágenes construidas y secretos en imágenes | ✅ Gate aprobado tras el cambio de imagen del backend; ver CI actualizado |
 | **SBOM por release** | No se genera | ❌ Pendiente |
 | **Firma / atestación de build** | No se firman ni atestan artefactos | ❌ Pendiente |
 | Auditoría del pipeline | Historial de Actions con informes publicados como artefactos (Semgrep, SARIF de Gitleaks redactado, Trivy saneado, SCA), con retención de 14 días | ✅ Implementado |
 
-**Riesgo residual:** no se puede reducir todavía al nivel estimado (Medio). Faltan SBOM, firma de artefactos y protección de `main`, y el gate está en rojo por Trivy.
+**Riesgo residual:** el gate pasó tras actualizar la imagen. La reducción al
+nivel estimado (Medio) requiere evaluar también los pendientes de SBOM,
+firma de artefactos y protección de `main`. El resultado verde por sí solo
+no acredita esos controles.
 
 ### T-04 — Seguridad de API y pruebas SAST/DAST/SCA/pentest con foco en acceso entre expedientes
 
@@ -81,7 +95,10 @@ Resultado sobre `main` @ `ada1a39`: **7/7 escenarios, 86/86 comprobaciones PASS*
 | **DAST** | No se ejecutó un escaneo dinámico (por ejemplo OWASP ZAP) contra el stack | ❌ Pendiente |
 | **Pentest** | No realizado | ❌ Pendiente |
 
-Criterio de la matriz, "sin hallazgos críticos abiertos; pruebas de autorización aprobadas": **las pruebas de autorización están aprobadas y no hay CRITICAL abiertos**. Quedan HIGH de la imagen base, DAST y pentest.
+El criterio de la matriz incluye pruebas de autorización aprobadas y ausencia
+de hallazgos críticos abiertos. Las pruebas de autorización pasaron y el gate
+aprobó la imagen actualizada según el CI citado. DAST y pentest siguen pendientes,
+por lo que la evidencia disponible no sustituye su evaluación.
 
 ### T-08 — Auditoría inmutable, alertas, respuesta, backups aislados y restauración (con Carlos)
 
@@ -111,7 +128,7 @@ Detalle completo en `docs/testing/pruebas-finales-integracion.md` ([PR #12](http
 
 | Pendiente | Afecta a | Responsable sugerido |
 |---|---|---|
-| Decidir el tratamiento de los CVE de la imagen base del backend (actualizar imagen o excepciones revisadas con caducidad) | R-16, gate del PR #9 | Equipo |
+| Verificar periódicamente la imagen base y mantener el gate; cambio a Alpine integrado y validado en #9 | R-16 | Equipo |
 | Proteger `main` con "DevSecOps gate" y SonarCloud obligatorios y revisión requerida | R-16 | Saray (administradora) |
 | Generar SBOM por release (por ejemplo Syft o `trivy sbom`) | R-16 | Lazo |
 | Firmar o atestar artefactos de build | R-16 | Lazo |
