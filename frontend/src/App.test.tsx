@@ -216,6 +216,13 @@ test('administración UAR: muestra el resultado de auditoría y el estado del se
   expect(await screen.findByText('Servicio disponible · postgres')).toBeTruthy();
 });
 
+test('resumen estudiante: muestra el siguiente paso y el acceso para agendar', async () => {
+  open('estudiante', baseCase('LISTO_PARA_RETIRO'));
+  expect(await screen.findByText('LO QUE SIGUE EN TU TRÁMITE')).toBeTruthy();
+  expect(document.querySelector('.next-step-banner')?.textContent).toContain('Tu título está listo. Agenda un turno para retirarlo.');
+  expect(screen.getByRole('button', { name: /Agendar un turno/ })).toBeTruthy();
+});
+
 test('impedimento: muestra el motivo y permite reenviar', async () => {
   const user = open('estudiante', baseCase('DETENIDO', { reason: 'Falta el certificado de prácticas' }));
   await screen.findByText('Falta el certificado de prácticas');
@@ -287,8 +294,12 @@ test('director: resalta materias y requisitos pendientes de la malla', async () 
     },
   } });
   const user = open('director', data);
+  expect(await screen.findByText('1 solicitud espera tu revisión')).toBeTruthy();
   await user.click(await button(/Ver expediente/));
-  await screen.findByText('1 asignatura y 1 requisito por completar.');
+  await screen.findByText('Antes de aprobar: revisa lo que falta');
+  const pendingSummary = document.querySelector('.curriculum-pending')?.textContent;
+  expect(pendingSummary).toContain('Materias pendientes: Física.');
+  expect(pendingSummary).toContain('Requisitos pendientes: Prácticas.');
   expect(screen.getByText('Física').closest('tr')?.classList.contains('curriculum-row-pending')).toBe(true);
   expect(screen.getByText('Prácticas').parentElement?.classList.contains('curriculum-item-pending')).toBe(true);
 });

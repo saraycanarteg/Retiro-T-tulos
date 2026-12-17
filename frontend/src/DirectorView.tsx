@@ -32,8 +32,11 @@ export function DirectorView({ cases, userId, busy, act, call }: { cases: CaseDa
     if (done) setRejecting(false);
   };
   const pending = cases.filter(c => c.state === 'SOLICITADO').length;
+  const firstPending = cases.find(c => c.state === 'SOLICITADO');
   return <>
     <div className="metric-grid"><Metric icon={<FileText size={19}/>} label="Expedientes de tu carrera" value={String(cases.length)} tone="blue"/><Metric icon={<Clock3 size={19}/>} label="Pendientes de revisión curricular" value={String(pending)} tone="yellow"/></div>
+    {firstPending ? <section className="card director-review-callout"><span className="director-review-icon"><Clock3 size={21}/></span><div><strong>{pending} {pending === 1 ? 'solicitud espera' : 'solicitudes esperan'} tu revisión</strong><p>Abre una solicitud para ver las materias y requisitos que faltan en la malla.</p></div><button className="button button-primary" onClick={() => select(firstPending.id)}>Revisar una solicitud <span aria-hidden="true">→</span></button></section>
+      : <section className="card director-review-callout director-review-clear"><span className="director-review-icon"><Check size={21}/></span><div><strong>No tienes revisiones pendientes</strong><p>Las nuevas solicitudes de tu carrera aparecerán aquí.</p></div></section>}
     <section className="card summary-card" data-tour="director-cases"><div className="section-heading"><div><h2>Revisión curricular</h2><p>Registra el cumplimiento o el impedimento de cada solicitud.</p></div></div>
       {cases.length ? <CaseTable cases={cases} onSelect={c => select(c.id)}/> : <div className="empty-inline"><p>No tienes expedientes asignados. Si tu carrera aún no está asignada, entrega este identificador a la UAR:</p><code className="case-id">{userId}</code></div>}
       {selected && <div className="uar-detail" data-tour="director-review"><div className="uar-detail-heading"><div><span className="case-id">{selected.id}</span><h3>{selected.career}</h3><p>{stateName(selected.state)}</p></div><button className="icon-button" onClick={() => select(null)} aria-label="Cerrar detalle"><X size={18}/></button></div>

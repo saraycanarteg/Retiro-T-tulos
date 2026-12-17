@@ -16,18 +16,19 @@ export function CurriculumEvidence({ evidence }: Readonly<{ evidence?: ReviewEvi
     <p>{evidence.source} · <strong>{academicLabels[evidence.academic_status]}</strong></p>
     {curriculum ? <>
       <p>Versión {curriculum.version} · <strong>{approved} de {total} créditos aprobados</strong></p>
-      {(pendingCourses.length > 0 || pendingRequirements.length > 0) && <div className="curriculum-pending" role="status">
-        <strong>Requisitos pendientes</strong>
-        <p>{pendingCourses.length} {pendingCourses.length === 1 ? 'asignatura' : 'asignaturas'} y {pendingRequirements.length} {pendingRequirements.length === 1 ? 'requisito' : 'requisitos'} por completar.</p>
+      {(pendingCourses.length > 0 || pendingRequirements.length > 0) && <div className="curriculum-pending" role="note">
+        <strong>Antes de aprobar: revisa lo que falta</strong>
+        {pendingCourses.length > 0 && <p><b>Materias pendientes:</b> {pendingCourses.map(course => course.name).join(', ')}.</p>}
+        {pendingRequirements.length > 0 && <p><b>Requisitos pendientes:</b> {pendingRequirements.map(item => item.name).join(', ')}.</p>}
       </div>}
       <div className="table-wrap"><table>
         <thead><tr><th scope="col">Asignatura</th><th scope="col">Créditos</th><th scope="col">Estado</th></tr></thead>
         <tbody>{curriculum.courses.map(course => <tr className={course.approved ? '' : 'curriculum-row-pending'} key={course.code}>
-          <td><small>{course.code}</small> {course.name}</td><td>{course.credits}</td><td>{course.approved ? 'Aprobada' : <strong className="curriculum-status-pending">Pendiente</strong>}</td>
+          <td><small>{course.code}</small> {course.name}</td><td>{course.credits}</td><td>{course.approved ? 'Aprobada' : <span className="curriculum-status-pending">Pendiente</span>}</td>
         </tr>)}</tbody>
       </table></div>
       <h5>Otros requisitos</h5>
-      <ul className="curriculum-requirements">{curriculum.requirements.map(item => <li className={item.fulfilled ? '' : 'curriculum-item-pending'} key={item.name}><span>{item.name}</span><strong>{item.fulfilled ? 'Cumplido' : 'Pendiente'}</strong></li>)}</ul>
+      <ul className="curriculum-requirements">{curriculum.requirements.map(item => <li className={item.fulfilled ? '' : 'curriculum-item-pending'} key={item.name}><span>{item.name}</span><span className={item.fulfilled ? 'curriculum-status-done' : 'curriculum-status-pending'}>{item.fulfilled ? 'Cumplido' : 'Pendiente'}</span></li>)}</ul>
     </> : <p>La fuente académica aún no entregó la malla. Puedes registrar el impedimento con el motivo correspondiente.</p>}
   </section>;
 }
