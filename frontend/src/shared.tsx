@@ -53,7 +53,7 @@ export function BookingForm({ slots, current, busy, onSubmit }: { slots: Slot[];
   const selected = visible.find(s => s.id === slotId);
   const submit = (event: FormEvent) => { event.preventDefault(); if (selected && (!current || reason.trim())) onSubmit(selected.id, reason.trim()); };
   if (!slots.length) return <div className="empty-inline">No hay turnos publicados en este momento. Inténtalo más tarde o contacta a la UAR.</div>;
-  return <form className="stack-form" onSubmit={submit}>
+  return <form className="stack-form" onSubmit={submit} data-tour="booking">
     {sites.length > 1 && <><label className="field-label" htmlFor={`${id}-site`}>Sede</label><select id={`${id}-site`} className="form-control" value={site} onChange={e => setSite(e.target.value)}><option value="">Todas las sedes</option>{sites.map(s => <option key={s}>{s}</option>)}</select></>}
     <div className="slot-days">{groupByDay(visible).map(([day, items]) => <fieldset key={day} className="slot-day"><legend>{day}</legend><div className="slot-options">{items.map(s =>
       <label key={s.id} className={`slot-option ${s.id === slotId ? 'selected' : ''}`}><input type="radio" name={`${id}-slot`} value={s.id} checked={s.id === slotId} onChange={() => setSlotId(s.id)}/><span><strong>{prettyTime(s.starts_at)}</strong><small>{s.site} · {s.duration_minutes} min</small></span></label>)}</div></fieldset>)}</div>
@@ -69,7 +69,7 @@ export function AppointmentCard({ data }: { data: CaseData }) {
   return <div className="appointment-card"><FileCheck2 size={19}/><div><span>Turno reservado</span><strong>{slot ? prettyDate(slot.starts_at) : data.appointment}</strong>{slot && <small>Sede {slot.site} · {slot.duration_minutes} min</small>}</div></div>;
 }
 
-export function Modal({ eyebrow, title, wide, onClose, children }: { eyebrow: string; title: string; wide?: boolean; onClose: () => void; children: ReactNode }) {
+export function Modal({ eyebrow, title, wide, onClose, children, tour }: { eyebrow: string; title: string; wide?: boolean; onClose: () => void; children: ReactNode; tour?: string }) {
   const box = useRef<HTMLElement>(null);
   const close = useRef(onClose);
   close.current = onClose;
@@ -90,7 +90,7 @@ export function Modal({ eyebrow, title, wide, onClose, children }: { eyebrow: st
     return () => { document.removeEventListener('keydown', onKey); previous?.focus?.(); };
   }, []);
   return <div className="modal-overlay" role="presentation" onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}>
-    <section ref={box} tabIndex={-1} className={`modal ${wide ? 'preview-modal' : ''}`} role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <section ref={box} tabIndex={-1} className={`modal ${wide ? 'preview-modal' : ''}`} role="dialog" aria-modal="true" aria-labelledby="modal-title" data-tour-dialog={tour}>
       <div className="modal-head"><div><div className="eyebrow">{eyebrow}</div><h2 id="modal-title">{title}</h2></div><button className="icon-button" onClick={onClose} aria-label="Cerrar"><X size={19}/></button></div>
       {children}
     </section>

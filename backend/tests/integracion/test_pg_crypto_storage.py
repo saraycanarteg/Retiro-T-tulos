@@ -210,8 +210,13 @@ def test_pki_verification_fail_closed_storage_and_crypto_agility_rotation(
             )
             assert r_ok.status_code == 201, r_ok.text
             d1 = r_ok.json()["document"]["id"]
+            assert r_ok.json()["document"]["has_cryptographic_signature"] is True
             assert r_ok.json()["state"] == "PENDIENTE_CONFIRMACION_DEMO"
             assert r_ok.json()["verification"]["status"] == "VALIDA"
+            documents = client.get(f"/cases/{c1}", headers=uar1).json()["documents"]
+            signed = next(document for document in documents if document["id"] == d1)
+            assert signed["has_cryptographic_signature"] is True
+            assert "signature_bundle" not in signed
 
             # Descarga protegida por RBAC e integridad SHA-256.
             assert client.get(f"/cases/{c1}/documents/{d1}/download", headers=sen).status_code == 403

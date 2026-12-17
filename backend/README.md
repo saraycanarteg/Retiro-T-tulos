@@ -200,13 +200,13 @@ ser su dueño (transferencia por el DBA).
 El frontend React/Vite de `frontend/` usa proxy `/api → 127.0.0.1:8000` y espera
 las rutas del contrato (`/slots`, `/cases`, `/review/uar`, `/appointment`,
 `/confirm`, `/deliver`, `/delivery-certificate`). El login real contra PostgreSQL
-ya es compatible (`username` → `role`/`user_id`/`access_token`). Las cuentas demo
-hardcodeadas `estudiante.demo` / `director.demo` / `uar.demo` no llaman a `/auth/login` y usan
-cabeceras `X-Demo-*`: funcionan con `app.main:app` en memoria o habilitando
-`ESPE_ALLOW_DEMO_AUTH=1` solo en desarrollo. Para demo contra PostgreSQL, usar
-login real con usuarios de `seed_demo.py`. La UI también consume
-`/review/curricular`, `/resubmit` y `/careers/.../director`. Aún no tienen pantalla
-`/sites`, `/calendar/...` ni el depósito de SENESCYT (`/documents`).
+envía `usuario` y usa el rol devuelto por el servidor. En modo memoria, las cuentas
+`estudiante.demo`, `director.demo`, `uar.demo` y `senescyt.demo` usan cabeceras
+`X-Demo-*`. Con PostgreSQL se usan las cuentas creadas por `seed_demo.py`.
+La UI también consume `/review/curricular`, `/resubmit` y `/careers/.../director`.
+SENESCYT deposita el PDF de la resolución desde su pantalla por ID de petición,
+con el paquete de firma JSON cuando se exige verificación criptográfica.
+Aún no tienen pantalla `/sites` ni `/calendar/...`.
 
 ## Pruebas
 

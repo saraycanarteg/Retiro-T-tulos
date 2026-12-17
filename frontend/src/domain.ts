@@ -1,6 +1,13 @@
-export type Role = 'estudiante' | 'director' | 'uar';
+export type Role = 'estudiante' | 'director' | 'uar' | 'senescyt';
 export type Recipient = 'estudiante' | 'familiar';
 export type Slot = { id: string; site: string; starts_at: string; duration_minutes: number };
+export type CaseDocument = {
+  id: string;
+  kind: string;
+  file_name?: string;
+  verification_status?: string;
+  has_cryptographic_signature?: boolean;
+};
 export type CaseData = {
   id: string;
   career: string;
@@ -13,6 +20,8 @@ export type CaseData = {
   recipient?: string | null;
   created_at?: string | null;
   updated_at?: string | null;
+  documents?: CaseDocument[];
+  delivery_certificate?: CaseDocument | null;
 };
 export type Provisional = { watermark: string; issued_at: string; career: string };
 
