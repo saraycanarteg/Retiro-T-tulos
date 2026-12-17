@@ -59,7 +59,8 @@ ESPE_APP_URL='postgresql+psycopg://espe_app:app_local_test_password@127.0.0.1:55
   Privilegios **por tabla**: `SELECT` en `usuarios`/`roles_asignados`;
   `SELECT/INSERT/UPDATE` en `sesiones`, `carreras`, `expedientes`, `entregas`,
   `sedes`, `cupos` (UPDATE por `FOR UPDATE`), `cierres`, `citas`,
-  `calendario_versiones`; `SELECT/INSERT` en `revisiones`, `documentos`,
+  `calendario_versiones`; `SELECT/INSERT` en `revisiones`, `documentos`
+  (UPDATE únicamente en `estado_verificacion` y `detalle_verificacion`),
   `reagendamientos`, `feriados` y `auditoria.eventos`. Sin `DELETE`/`TRUNCATE` ni
   DDL persistente ni temporal.
 - `espe_migrador`: solo `CONNECT`, `USAGE, CREATE` en esquemas; sin DML sobre

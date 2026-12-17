@@ -43,6 +43,17 @@ def test_espe_app_puede_operar_expedientes_pero_no_borrarlos(
             conn.execute("DELETE FROM expedientes.expedientes WHERE id = %s", (case_id,))
         conn.rollback()
 
+        with pytest.raises(errors.InsufficientPrivilege):
+            conn.execute(
+                "UPDATE expedientes.documentos SET sha256 = sha256 WHERE false"
+            )
+        conn.rollback()
+        conn.execute(
+            "UPDATE expedientes.documentos "
+            "SET estado_verificacion = estado_verificacion WHERE false"
+        )
+        conn.rollback()
+
         # No puede modificar usuarios, insertar roles ni crear tablas temporales.
         for statement in (
             "UPDATE identidad.usuarios SET activo = false WHERE id = %s",

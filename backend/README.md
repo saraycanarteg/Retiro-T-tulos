@@ -74,8 +74,10 @@ RETIRO_DB_URL='postgresql+psycopg://espe_app:app_local_test_password@127.0.0.1:5
 
 `espe_app` no puede hacer DDL, no puede modificar `identidad.usuarios` ni
 `identidad.roles_asignados`, y solo tiene `SELECT`/`INSERT` sobre
-`auditoria.eventos` (ver `scripts/db/verificar_roles.py`). Si se agregan tablas
-con una migración nueva, volver a ejecutar `scripts/db/roles.py`.
+`auditoria.eventos` (ver `scripts/db/verificar_roles.py`). En
+`expedientes.documentos`, solo puede actualizar las columnas de resultado de
+verificación para la acción de re-verificación; no puede cambiar hash ni
+metadatos. Ejecutar nuevamente `scripts/db/roles.py` al actualizar estos grants.
 `espe_migrador` (opcional) solo recibe DDL; para alterar tablas existentes debe
 ser su dueño (transferencia por el DBA).
 
