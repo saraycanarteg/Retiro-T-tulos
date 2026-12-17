@@ -105,6 +105,48 @@ export const guideFor = (state: string): Guide => studentGuide[state] ?? { next:
 
 export const canBook = (state: string) => state === 'LISTO_PARA_RETIRO' || state === 'TURNO_AGENDADO';
 
+/** Estados en los que el expediente espera algo de cada rol, en orden de prioridad. */
+export const actionStates: Record<Role, readonly string[]> = {
+  estudiante: ['DETENIDO', 'LISTO_PARA_RETIRO'],
+  director: ['SOLICITADO'],
+  uar: ['PENDIENTE_CONFIRMACION_DEMO', 'CURRICULO_APROBADO', 'PENDIENTE_CONSTANCIA_ENTREGA', 'TURNO_AGENDADO'],
+  senescyt: [],
+};
+export const needsAction = (role: Role, data: CaseData) => actionStates[role].includes(data.state);
+export const lastChange = (data: CaseData) => Date.parse(data.updated_at ?? data.created_at ?? '') || 0;
+// Las entregas se ordenan por la hora del turno; el resto, por la fecha del último cambio.
+const sortKey = (data: CaseData) => data.state === 'TURNO_AGENDADO' && data.appointment_slot ? Date.parse(data.appointment_slot.starts_at) : lastChange(data);
+
+/** Primero lo que espera al rol (lo más antiguo antes, como una fila); después el resto, lo más reciente primero. */
+export function sortForRole(role: Role, cases: CaseData[]) {
+  const rank = (data: CaseData) => {
+    const index = actionStates[role].indexOf(data.state);
+    return index < 0 ? actionStates[role].length : index;
+  };
+  return [...cases].sort((a, b) => rank(a) - rank(b) || (needsAction(role, a) ? sortKey(a) - sortKey(b) : sortKey(b) - sortKey(a)));
+}
+
+/** Texto del aviso: qué pasó y qué se espera de quien lo lee. */
+export function actionText(role: Role, data: CaseData): string {
+  if (role === 'estudiante') {
+    if (data.state === 'DETENIDO') return 'Tu solicitud necesita una corrección';
+    const cancelled = data.last_cancellation && data.last_cancellation.kind !== 'estudiante';
+    return cancelled ? `${cancellationNames[data.last_cancellation!.kind]}: elige otro turno` : 'Tu título está listo: agenda tu retiro';
+  }
+  if (role === 'director') return data.resubmission ? 'El estudiante reenvió la solicitud' : 'Nueva solicitud por revisar';
+  switch (data.state) {
+    case 'PENDIENTE_CONFIRMACION_DEMO': return 'SENESCYT registró la resolución: confirma el título';
+    case 'CURRICULO_APROBADO': return data.resubmission ? 'Reenviada tras una corrección: revisa los documentos' : 'Revisión curricular aprobada: revisa los documentos';
+    case 'PENDIENTE_CONSTANCIA_ENTREGA': return 'Falta cargar la constancia de entrega';
+    case 'TURNO_AGENDADO': return `Entrega agendada${data.appointment_slot ? ` para el ${prettyDate(data.appointment_slot.starts_at)}` : ''}`;
+    default: return stateName(data.state);
+  }
+}
+
+/** Identificador corto para tablas; solo se abrevia un UUID y el completo queda en el título. */
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const shortId = (id: string) => UUID.test(id) ? `${id.slice(0, 8)}…` : id;
+
 export const PERSONAL_MESSAGE = 'Para retirar tu título, lleva tu cédula original.';
 export const FAMILY_MESSAGE = 'Si lo retirará un familiar, debe llevar una autorización firmada y copias de las cédulas del estudiante y del familiar. La UAR verificará los documentos antes de entregar el título.';
 

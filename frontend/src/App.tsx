@@ -6,14 +6,14 @@ import './admin.css';
 import { type PortalPanel, PortalPanels } from './PortalPanels';
 import { Tutorial } from './Tutorial';
 import { loginSteps, roleSteps } from './tutorialSteps';
-import type { Career, CaseData, Role, Slot } from './domain';
+import { type Career, type CaseData, lastChange, needsAction, type Role, type Slot } from './domain';
 import { DirectorView } from './DirectorView';
 import { SenescytView } from './SenescytView';
 import { type Act, Modal } from './shared';
 import { StudentView } from './StudentView';
 import { UarView } from './UarView';
 
-type Session = { role: Role; user: string; userId: string; accessToken?: string };
+type Session = { role: Role; user: string; userId: string; accessToken?: string; displayName?: string };
 const DEMO_ACCOUNTS: Record<string, { password: string; role: Role; user: string }> = {
   'estudiante.demo': { password: 'demo2026', role: 'estudiante', user: 'estudiante-demo' },
   'director.demo': { password: 'demo2026', role: 'director', user: 'director-demo' },
@@ -43,6 +43,8 @@ const adminPageDescriptions: Record<string, string> = {
   'Auditoría': 'Revisa la integridad de los eventos y el estado del servicio.',
 };
 const homePage = (role: Role) => navigationByRole[role][0].name;
+// Puede no existir o estar bloqueado: los avisos siguen funcionando, solo no recuerdan lo ya visto.
+const savedStorage = () => { try { return globalThis.localStorage ?? null; } catch { return null; } };
 // Con varias solicitudes, se abre primero la que espera algo del estudiante.
 const attentionStates = ['DETENIDO', 'LISTO_PARA_RETIRO', 'TURNO_AGENDADO'];
 const needsAttention = (cases: CaseData[]) => attentionStates.map(state => cases.find(c => c.state === state)).find(Boolean);
@@ -68,22 +70,50 @@ export default function App() {
   const [modal, setModal] = useState<'request' | null>(null);
   const [career, setCareer] = useState('');
   const [careers, setCareers] = useState<Career[] | null>(null);
+  const [displayName, setDisplayName] = useState(() => sessionStorage.getItem('portal-display-name') ?? '');
+  const [focus, setFocus] = useState<{ id: string } | null>(null);
+  const seenKey = `portal-avisos-${role}-${user}`;
+  const [seenAt, setSeenAt] = useState(0);
+  const [panelSeenAt, setPanelSeenAt] = useState(0);
   const resumeTutorial = useRef(false);
   const isRealSession = Boolean(sessionStorage.getItem('portal-access-token'));
   const navigation = navigationByRole[role];
   const caseData = cases.find(c => c.id === caseId) ?? needsAttention(cases) ?? cases[0] ?? null;
 
+  const activeCareers = new Set(cases.filter(c => c.state !== 'ENTREGADO').map(c => c.career));
+  // Avisos dentro del portal: expedientes que esperan a este rol y cambiaron desde la última vez que se abrió la campana.
+  const pending = cases.filter(c => needsAction(role, c));
+  const fresh = pending.filter(c => lastChange(c) > seenAt);
+  useEffect(() => { setSeenAt(Number(savedStorage()?.getItem(seenKey) ?? 0)); }, [seenKey]);
+  useEffect(() => { document.title = fresh.length ? `(${fresh.length}) Portal de titulación` : 'Portal de titulación'; }, [fresh.length]);
+  const openUpdates = () => {
+    // Se marca con la fecha del servidor, no con el reloj local, para no perder cambios por desfase.
+    const latest = Math.max(seenAt, ...cases.map(lastChange));
+    setPanelSeenAt(seenAt);
+    setSeenAt(latest);
+    savedStorage()?.setItem(seenKey, String(latest));
+    setPortalPanel('updates');
+  };
+  const openFromNotice = (item: CaseData) => {
+    setPortalPanel(null);
+    if (role === 'estudiante') { setCaseId(item.id); setPage(item.state === 'LISTO_PARA_RETIRO' ? 'Agendar retiro' : 'Mi solicitud'); return; }
+    setPage(role === 'uar' ? (['TURNO_AGENDADO', 'PENDIENTE_CONSTANCIA_ENTREGA'].includes(item.state) ? 'Entregas' : 'Expedientes') : 'Resumen');
+    setFocus({ id: item.id });
+  };
   const closeModal = () => setModal(null);
   const openRequest = () => {
     setCareer(''); setCareers(null); setError(''); setModal('request');
+    // Una carrera con una solicitud en curso no admite otra (la API respondería 409).
     call<unknown>('/careers')
-      .then(list => setCareers(asList<Career>(list).filter(item => item.eligible !== false)))
+      .then(list => setCareers(asList<Career>(list).filter(item => item.eligible !== false && !activeCareers.has(item.name))))
       .catch(e => { setCareers([]); setError(errorMessage(e, 'No se pudo cargar el catálogo de carreras.')); });
   };
   const endSession = (message = '') => {
     resumeTutorial.current = false;
     for (const key of ['session', 'role', 'user']) sessionStorage.removeItem(`portal-demo-${key}`);
     sessionStorage.removeItem('portal-access-token');
+    sessionStorage.removeItem('portal-display-name');
+    setDisplayName(''); setFocus(null);
     sessionStorage.removeItem('portal-user-id');
     closeModal();
     setPortalPanel(null);
@@ -122,6 +152,12 @@ export default function App() {
   };
   useEffect(() => { if (authenticated) { void refresh(); void loadSlots(); } }, [role, authenticated]);
   useEffect(() => { if (authenticated && (page === 'Agenda' || page === 'Agendar retiro')) void loadSlots(); }, [page]);
+  // Sin correo, el portal revisa cada minuto si otro rol movió un expediente; los fallos se ignoran hasta la próxima vez.
+  useEffect(() => {
+    if (!authenticated || role === 'senescyt') return;
+    const timer = setInterval(() => { if (document.visibilityState === 'visible') reloadCases().catch(() => undefined); }, 60_000);
+    return () => clearInterval(timer);
+  }, [authenticated, role, user]);
 
   const act: Act = async (work, success) => {
     setLoading(true); setError(''); setNotice('');
@@ -167,6 +203,9 @@ export default function App() {
     sessionStorage.setItem('portal-user-id', session.userId);
     sessionStorage.setItem('portal-demo-session', 'active');
     if (session.accessToken) sessionStorage.setItem('portal-access-token', session.accessToken); else sessionStorage.removeItem('portal-access-token');
+    const name = session.displayName && session.displayName !== session.user ? session.displayName : '';
+    if (name) sessionStorage.setItem('portal-display-name', name); else sessionStorage.removeItem('portal-display-name');
+    setDisplayName(name);
     setRole(session.role); setUser(session.user); setPage(homePage(session.role)); setNotice(''); setLoginNotice(''); setAuthenticated(true);
   };
 
@@ -200,24 +239,25 @@ export default function App() {
     </aside>
     {mobileNav && <button className="mobile-backdrop" aria-label="Cerrar menú" onClick={() => setMobileNav(false)} />}
     <main className="main-area">
-      <header className="topbar"><div className="topbar-left"><button className="icon-button menu-toggle" onClick={() => setMobileNav(true)} aria-label="Abrir menú"><Menu size={20}/></button><div className="breadcrumbs"><span>Portal</span><span className="crumb-sep">/</span><strong>{page}</strong></div></div><div className="topbar-right"><span className="environment"><span/> {isRealSession ? 'Sesión autenticada' : 'Entorno de demostración'}</span>{role !== 'senescyt' && <button className="icon-button notification" aria-label="Actividad reciente" data-tour="updates" onClick={() => setPortalPanel('updates')}><Bell size={19}/></button>}<div className="top-divider"/><button className="profile" data-tour="logout" onClick={() => void logout()} title="Cerrar sesión"><span className={`avatar ${role === 'estudiante' ? '' : 'avatar-green'}`}>{roleText[role].initial}</span><span className="profile-name"><strong>{user}</strong><small>{roleText[role].label}{isRealSession ? '' : ' · Demo'}</small></span><LogOut size={16}/></button></div></header>
+      <header className="topbar"><div className="topbar-left"><button className="icon-button menu-toggle" onClick={() => setMobileNav(true)} aria-label="Abrir menú"><Menu size={20}/></button><div className="breadcrumbs"><span>Portal</span><span className="crumb-sep">/</span><strong>{page}</strong></div></div><div className="topbar-right"><span className="environment"><span/> {isRealSession ? 'Sesión autenticada' : 'Entorno de demostración'}</span>{role !== 'senescyt' && <button className="icon-button notification" aria-label={fresh.length ? `Avisos: ${fresh.length} nuevo(s)` : 'Avisos'} data-tour="updates" onClick={openUpdates}><Bell size={19}/>{fresh.length > 0 && <span className="notification-count" aria-hidden="true">{fresh.length}</span>}</button>}<div className="top-divider"/><button className="profile" data-tour="logout" onClick={() => void logout()} title="Cerrar sesión"><span className={`avatar ${role === 'estudiante' ? '' : 'avatar-green'}`}>{roleText[role].initial}</span><span className="profile-name"><strong>{user}</strong><small>{roleText[role].label}{isRealSession ? '' : ' · Demo'}</small></span><LogOut size={16}/></button></div></header>
       <div className="content-wrap">
-        <div className="page-heading"><div><div className="eyebrow">{role === 'estudiante' ? 'PORTAL ESTUDIANTIL' : 'GESTIÓN INSTITUCIONAL'}</div><h1>{page === 'Resumen' ? `Hola, ${role === 'uar' ? 'equipo UAR' : user}` : page}</h1><p>{page === 'Resumen' ? role === 'estudiante' ? 'Consulta el avance de tu trámite y organiza el retiro de tu título.' : 'Aquí tienes el estado de los trámites y tareas pendientes.' : page === 'Agenda' ? 'Publica los turnos de retiro que verán los estudiantes.' : page === 'Agendar retiro' ? 'Elige un turno disponible para retirar tu título.' : adminPageDescriptions[page] ?? 'Gestiona los trámites de titulación.'}</p></div>{role === 'estudiante' && !['Agendar retiro'].includes(page) && <button className="button button-primary" data-tour="new-request" onClick={openRequest}><Plus size={18}/> Nueva solicitud</button>}</div>
+        <div className="page-heading"><div><div className="eyebrow">{role === 'estudiante' ? 'PORTAL ESTUDIANTIL' : 'GESTIÓN INSTITUCIONAL'}</div><h1>{page === 'Resumen' ? role === 'uar' ? 'Hola, equipo UAR' : displayName ? `Hola, ${displayName}` : 'Hola' : page}</h1><p>{page === 'Resumen' ? role === 'estudiante' ? 'Consulta el avance de tu trámite y organiza el retiro de tu título.' : 'Aquí tienes el estado de los trámites y tareas pendientes.' : page === 'Agenda' ? 'Publica los turnos de retiro que verán los estudiantes.' : page === 'Agendar retiro' ? 'Elige un turno disponible para retirar tu título.' : adminPageDescriptions[page] ?? 'Gestiona los trámites de titulación.'}</p></div>{role === 'estudiante' && !['Agendar retiro'].includes(page) && <button className="button button-primary" data-tour="new-request" onClick={openRequest}><Plus size={18}/> Nueva solicitud</button>}</div>
         {notice && <div className="alert success-alert" role="status"><CheckCircle2 size={18}/><span>{notice}</span><button onClick={() => setNotice('')} aria-label="Cerrar aviso"><X size={16}/></button></div>}{error && <div className="alert error-alert" role="alert"><Activity size={18}/><span>{error}</span><button onClick={() => setError('')} aria-label="Cerrar error"><X size={16}/></button></div>}
 
         {role === 'estudiante' && <StudentView page={page} cases={cases} caseData={caseData} slots={slots} busy={loading} act={act} call={call} selectCase={setCaseId} setPage={setPage} openRequest={openRequest} openProvisional={() => void openProvisional()}/>}
-        {role === 'director' && <DirectorView cases={cases} userId={sessionStorage.getItem('portal-user-id') ?? user} busy={loading} act={act} call={call}/>}
+        {role === 'director' && <DirectorView cases={cases} userId={sessionStorage.getItem('portal-user-id') ?? user} busy={loading} act={act} call={call} focus={focus}/>}
         {role === 'senescyt' && <SenescytView call={call}/>}
         {role === 'uar' && renderUarPage(page, call, <UarView page={page} cases={cases} slots={slots} busy={loading} act={act}
-          call={call} setError={setError} refreshSlots={loadSlots} download={download} downloadProvisional={downloadProvisional}/>)}
+          call={call} setError={setError} refreshSlots={loadSlots} download={download} downloadProvisional={downloadProvisional}
+          focus={focus} onNavigate={setPage}/>)}
       </div>
       <footer className="footer"><span>© 2026 · Portal de titulación</span><span><ShieldCheck size={14}/> Tus datos se gestionan de forma segura</span></footer>
     </main>
 
     <Tutorial steps={roleSteps[role]} initiallyOpen={resumeTutorial.current} onNavigate={navigateTutorial}/>
     {portalPanel && <PortalPanels key={portalPanel} panel={portalPanel} role={role} user={user} cases={cases}
-      onClose={() => setPortalPanel(null)} reload={reloadCases} call={call}/>}
-    {modal === 'request' && <Modal eyebrow="NUEVO TRÁMITE" title="Solicitar mi título" onClose={closeModal}><form data-tour="request-form" onSubmit={e => { e.preventDefault(); void createCase(); }}><label className="field-label" htmlFor="career">Carrera</label><select id="career" className="form-control" value={career} onChange={e => setCareer(e.target.value)} required disabled={careers === null}><option value="">{careers === null ? 'Cargando carreras…' : careers.length ? 'Selecciona tu carrera' : 'No hay carreras disponibles'}</option>{careers?.map(item => <option key={item.name} value={item.name}>{item.name}</option>)}</select><p className="field-hint">Solo aparecen las carreras habilitadas por el CES para emitir títulos. Verifica que tu información académica esté actualizada antes de continuar.</p>{error && <div className="alert error-alert" role="alert"><Activity size={17}/><span>{error}</span></div>}<div className="modal-actions"><button type="button" className="button button-outline" onClick={closeModal}>Cancelar</button><button type="submit" className="button button-primary" disabled={!career || loading}>Enviar solicitud <ArrowRight size={16}/></button></div></form></Modal>}
+      onClose={() => setPortalPanel(null)} reload={reloadCases} call={call} seenAt={panelSeenAt} onOpenCase={openFromNotice}/>}
+    {modal === 'request' && <Modal eyebrow="NUEVO TRÁMITE" title="Solicitar mi título" onClose={closeModal}><form data-tour="request-form" onSubmit={e => { e.preventDefault(); void createCase(); }}><label className="field-label" htmlFor="career">Carrera</label><select id="career" className="form-control" value={career} onChange={e => setCareer(e.target.value)} required disabled={careers === null}><option value="">{careers === null ? 'Cargando carreras…' : careers.length ? 'Selecciona tu carrera' : 'No hay carreras disponibles'}</option>{careers?.map(item => <option key={item.name} value={item.name}>{item.name}</option>)}</select><p className="field-hint">Solo aparecen las carreras habilitadas por el CES para emitir títulos{activeCareers.size ? ' y en las que no tienes una solicitud en curso' : ''}. Verifica que tu información académica esté actualizada antes de continuar.</p>{error && <div className="alert error-alert" role="alert"><Activity size={17}/><span>{error}</span></div>}<div className="modal-actions"><button type="button" className="button button-outline" onClick={closeModal}>Cancelar</button><button type="submit" className="button button-primary" disabled={!career || loading}>Enviar solicitud <ArrowRight size={16}/></button></div></form></Modal>}
   </div>;
 }
 
@@ -262,7 +302,8 @@ function LoginScreen({ notice, onLogin }: { notice: string; onLogin: (session: S
       const user = result?.username ?? result?.usuario ?? result?.user?.username ?? result?.user?.id ?? result?.user_id;
       const accessToken = result?.access_token ?? result?.token;
       if (typeof role !== 'string' || !Object.hasOwn(roleText, role) || !user) throw new Error('Tu perfil no tiene acceso a este portal.');
-      onLogin({ role: role as Role, user: String(user), userId: String(result?.user_id ?? user), accessToken });
+      const displayName = typeof result?.display_name === 'string' ? result.display_name : undefined;
+      onLogin({ role: role as Role, user: String(user), userId: String(result?.user_id ?? user), accessToken, displayName });
     } catch (e) { setError(errorMessage(e)); setPassword(''); }
     finally { setBusy(false); }
   };

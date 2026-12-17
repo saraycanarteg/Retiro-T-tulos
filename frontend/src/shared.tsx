@@ -1,6 +1,6 @@
 import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react';
 import { ArrowRight, FileCheck2, ShieldCheck, UserRound, Users, X } from 'lucide-react';
-import { type CaseData, FAMILY_MESSAGE, groupByDay, PERSONAL_MESSAGE, prettyDate, prettyTime, type Resubmission, type Slot, stateName } from './domain';
+import { type CaseData, FAMILY_MESSAGE, groupByDay, PERSONAL_MESSAGE, prettyDate, prettyTime, type Resubmission, shortId, type Slot, stateName } from './domain';
 
 export type Act = (work: () => Promise<string | void>, success: string) => Promise<boolean>;
 
@@ -8,14 +8,17 @@ export function Metric({ icon, label, value, tone }: { icon: ReactNode; label: s
   return <article className="card metric-card"><div className={`metric-icon ${tone}`}>{icon}</div><div><span>{label}</span><strong>{value}</strong></div></article>;
 }
 
-export function CaseTable({ cases, onSelect }: { cases: CaseData[]; onSelect: (c: CaseData) => void }) {
+/** Con `appointmentColumn` la fecha es la del turno (entregas); si no, la del último cambio. */
+export function CaseTable({ cases, onSelect, appointmentColumn = false }: { cases: CaseData[]; onSelect: (c: CaseData) => void; appointmentColumn?: boolean }) {
   if (!cases.length) return <div className="empty-inline">No hay expedientes para mostrar.</div>;
   const showStudent = cases.some(c => c.student_username ?? c.student);
   return <div className="table-wrap"><table>
-    <thead><tr><th>Expediente</th>{showStudent && <th>Estudiante</th>}<th>Carrera</th><th>Estado</th><th><span className="sr-only">Acciones</span></th></tr></thead>
+    <thead><tr>{showStudent && <th>Estudiante</th>}<th>Carrera</th><th>Estado</th><th>{appointmentColumn ? 'Turno' : 'Último cambio'}</th><th>Expediente</th><th><span className="sr-only">Acciones</span></th></tr></thead>
     <tbody>{cases.map(c => <tr key={c.id}>
-      <td><strong>{c.id}</strong></td>{showStudent && <td>{c.student_username ?? c.student ?? '—'}</td>}<td>{c.career}</td>
+      {showStudent && <td><strong>{c.student_username ?? c.student ?? '—'}</strong></td>}<td>{c.career}</td>
       <td><span className={`table-status ${c.state === 'DETENIDO' ? 'status-warning' : ''}`}><i/>{stateName(c.state)}</span>{c.resubmission && <span className="table-badge">Reenviada</span>}</td>
+      <td>{appointmentColumn ? c.appointment_slot ? `${prettyDate(c.appointment_slot.starts_at)} · ${c.appointment_slot.site}` : '—' : prettyDate(c.updated_at ?? c.created_at)}</td>
+      <td><span className="case-id" title={c.id}>{shortId(c.id)}</span></td>
       <td><button className="text-button" onClick={() => onSelect(c)}>Ver expediente <ArrowRight size={14}/></button></td>
     </tr>)}</tbody>
   </table></div>;
@@ -58,7 +61,6 @@ export function BookingForm({ slots, current, busy, onSubmit, emptyText = 'No ha
     <div className="slot-days">{groupByDay(visible).map(([day, items]) => <fieldset key={day} className="slot-day"><legend>{day}</legend><div className="slot-options">{items.map(s =>
       <label key={s.id} className={`slot-option ${s.id === slotId ? 'selected' : ''}`}><input type="radio" name={`${id}-slot`} value={s.id} checked={s.id === slotId} onChange={() => setSlotId(s.id)}/><span><strong>{prettyTime(s.starts_at)}</strong><small>{s.site} · {s.duration_minutes} min</small></span></label>)}</div></fieldset>)}</div>
     {current && <><label className="field-label spaced" htmlFor={`${id}-reason`}>Motivo del cambio <span className="required">Obligatorio</span></label><textarea id={`${id}-reason`} className="form-control" rows={3} maxLength={500} required value={reason} onChange={e => setReason(e.target.value)} placeholder="Indica por qué se necesita cambiar el turno"/></>}
-    <div className="info-panel"><strong>Antes de asistir</strong><p>{PERSONAL_MESSAGE}</p><p>{FAMILY_MESSAGE}</p></div>
     <div className="modal-actions"><button type="submit" className="button button-primary" disabled={busy || !selected || (current && !reason.trim())}>{current ? 'Confirmar cambio' : 'Confirmar turno'} <ArrowRight size={16}/></button></div>
   </form>;
 }

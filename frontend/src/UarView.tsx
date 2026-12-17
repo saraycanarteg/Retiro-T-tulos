@@ -1,12 +1,12 @@
 import { type FormEvent, useEffect, useId, useRef, useState } from 'react';
-import { Activity, ArrowDownToLine, CalendarDays, Check, Clock3, FileText, Plus, Search, ShieldCheck, X } from 'lucide-react';
+import { Activity, ArrowDownToLine, CalendarDays, Check, Clock3, Copy, FileText, Plus, Search, ShieldCheck, X } from 'lucide-react';
 import { ApiError, asList, type Call, errorMessage, pdfToBase64 } from './api';
 import { CaseDocuments } from './CaseDocuments';
 import { DocumentChecklist } from './ReviewEvidence';
-import { type CancellationKind, cancellationReason, type Career, type CaseData, detainedStageNames, prettyDate, type Recipient, type Slot, stateName } from './domain';
+import { type CancellationKind, cancellationReason, type Career, type CaseData, detainedStageNames, needsAction, prettyDate, type Recipient, type Slot, sortForRole, stateName } from './domain';
 import { type Act, AppointmentCard, appointmentStarted, BookingForm, CaseTable, Metric, ReasonForm, ResubmissionNote, useNow } from './shared';
 
-type Props = { page: string; cases: CaseData[]; slots: Slot[]; busy: boolean; act: Act; call: Call; setError: (message: string) => void; refreshSlots: () => Promise<void>; download: (caseId: string, documentId: string, name: string) => Promise<void>; downloadProvisional: (caseId: string) => Promise<void> };
+type Props = { page: string; cases: CaseData[]; slots: Slot[]; busy: boolean; act: Act; call: Call; setError: (message: string) => void; refreshSlots: () => Promise<void>; download: (caseId: string, documentId: string, name: string) => Promise<void>; downloadProvisional: (caseId: string) => Promise<void>; focus?: { id: string } | null; onNavigate: (page: string) => void };
 const deliveryStates = ['TURNO_AGENDADO', 'PENDIENTE_CONSTANCIA_ENTREGA'];
 const queues = [
   { label: 'Todas las etapas', states: [] },
@@ -16,9 +16,11 @@ const queues = [
   { label: 'Finalizados', states: ['ENTREGADO'] },
 ];
 
-export function UarView({ page, cases, slots, busy, act, call, setError, refreshSlots, download, downloadProvisional }: Props) {
+export function UarView({ page, cases, slots, busy, act, call, setError, refreshSlots, download, downloadProvisional, focus, onNavigate }: Props) {
   const [search, setSearch] = useState('');
   const [queue, setQueue] = useState(0);
+  const [showAll, setShowAll] = useState(false);
+  const detailBox = useRef<HTMLDivElement>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [fetched, setFetched] = useState<CaseData | null>(null);
   const [detailError, setDetailError] = useState('');
@@ -36,13 +38,17 @@ export function UarView({ page, cases, slots, busy, act, call, setError, refresh
       if (current === selection.current) setDetailError(errorMessage(error, 'No se pudo consultar la evidencia documental.'));
     });
   };
+  // Un aviso de la campana abre directamente el expediente.
+  useEffect(() => { const target = focus && cases.find(c => c.id === focus.id); if (target) select(target); }, [focus]);
+  // El detalle se abre debajo de la tabla: se lleva la vista hasta él.
+  useEffect(() => { if (selectedId) detailBox.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' }); }, [selectedId]);
   // El listado trae como máximo 200 expedientes: se relee el seleccionado por si no está incluido.
   const run = (c: CaseData, work: () => Promise<unknown>, success: string) => act(async () => { await work(); setFetched(await call<CaseData>(`/cases/${c.id}`)); }, success);
   const loadedDetails = Boolean(selected && fetched?.id === selected.id);
   const documentsData = selected && (loadedDetails ? { ...fetched, ...selected } : selected);
   const detail = selected && documentsData && <CaseDetail key={`${selected.id}-${selected.state}-${selected.appointment ?? ''}`}
     data={documentsData} slots={slots} busy={busy} call={call} run={run} loaded={loadedDetails}
-    error={detailError} onRetry={() => select(selected)} onClose={() => { selection.current += 1; setSelectedId(null); }}/>;
+    error={detailError} onRetry={() => select(selected)} onClose={() => { selection.current += 1; setSelectedId(null); }} onAgenda={() => onNavigate('Agenda')}/>;
   const documents = selected && documentsData && <CaseDocuments key={selected.id} data={documentsData}
     call={call} download={download} downloadProvisional={downloadProvisional}
     reload={async () => { setFetched(await call<CaseData>(`/cases/${selected.id}`)); }}/>;
@@ -50,29 +56,32 @@ export function UarView({ page, cases, slots, busy, act, call, setError, refresh
   if (page === 'Agenda') return <><PublishSlot busy={busy} act={act} call={call} refreshSlots={refreshSlots}/>
     <section className="card summary-card"><div className="section-heading"><div><h2>Turnos disponibles</h2><p>Turnos publicados que ningún estudiante ha reservado.</p></div><button className="button button-outline" onClick={() => void refreshSlots()}><Activity size={16}/> Actualizar</button></div>{slots.length ? <div className="table-wrap"><table><thead><tr><th>Fecha y hora</th><th>Sede</th><th>Duración</th></tr></thead><tbody>{slots.map(s => <tr key={s.id}><td>{prettyDate(s.starts_at)}</td><td>{s.site}</td><td>{s.duration_minutes} min</td></tr>)}</tbody></table></div> : <div className="empty-inline">No hay turnos disponibles en este momento.</div>}</section></>;
 
-  if (page === 'Entregas') return <section className="card summary-card"><div className="section-heading"><div><h2>Entregas pendientes</h2><p>Verifica la identidad antes de confirmar cualquier entrega.</p></div></div><CaseTable cases={cases.filter(c => deliveryStates.includes(c.state))} onSelect={select}/>{selected && deliveryStates.includes(selected.state) && <>{detail}{documents}</>}</section>;
+  if (page === 'Entregas') return <section className="card summary-card"><div className="section-heading"><div><h2>Entregas pendientes</h2><p>Verifica la identidad antes de confirmar cualquier entrega.</p></div></div><CaseTable cases={sortForRole('uar', cases.filter(c => deliveryStates.includes(c.state)))} onSelect={select} appointmentColumn/><div ref={detailBox}>{selected && deliveryStates.includes(selected.state) && <>{detail}{documents}</>}</div></section>;
 
   const query = search.trim().toLowerCase();
-  const filtered = cases.filter(c =>
-    (!queues[queue].states.length || queues[queue].states.includes(c.state)) &&
-    `${c.id} ${c.career} ${c.student_username ?? ''}`.toLowerCase().includes(query));
+  const pending = cases.filter(c => needsAction('uar', c));
+  // En «Todas las etapas» se muestran primero los que esperan a la UAR; una búsqueda recorre todos.
+  const inQueue = cases.filter(c => !queues[queue].states.length || queues[queue].states.includes(c.state));
+  const onlyPending = queue === 0 && !showAll && !query && pending.length > 0;
+  const filtered = sortForRole('uar', (onlyPending ? pending : inQueue).filter(c => `${c.id} ${c.career} ${c.student_username ?? ''}`.toLowerCase().includes(query)));
   const find = (event: FormEvent) => { event.preventDefault(); if (!search.trim()) return; if (filtered.length) { select(filtered[0]); return; } void call<CaseData>(`/cases/${encodeURIComponent(search.trim())}`).then(result => { setQueue(0); select(result, true); }).catch(error => setError(errorMessage(error, 'No se encontró el expediente.'))); };
   return <><div className="metric-grid"><Metric icon={<FileText size={19}/>} label="Expedientes activos" value={String(cases.filter(c => c.state !== 'ENTREGADO').length)} tone="blue"/><Metric icon={<Clock3 size={19}/>} label="Pendientes de revisión" value={String(cases.filter(c => ['CURRICULO_APROBADO', 'PENDIENTE_CONFIRMACION_DEMO'].includes(c.state)).length)} tone="yellow"/><Metric icon={<CalendarDays size={19}/>} label="Turnos disponibles" value={String(slots.length)} tone="green"/></div>
     <section className="card summary-card"><div className="section-heading"><div><h2>{page === 'Expedientes' ? 'Expedientes' : 'Trámites recientes'}</h2><p>Revisa el estado y gestiona cada trámite.</p></div><form className="search-box" role="search" onSubmit={find}><Search size={17}/><input value={search} onChange={e => setSearch(e.target.value)} aria-label="Buscar expedientes" placeholder="Expediente, estudiante o carrera"/></form></div><label className="field-label" htmlFor="uar-queue">Etapa del trámite</label>
       <select id="uar-queue" className="form-control uar-queue-filter" value={queue} onChange={event => {
         setQueue(Number(event.target.value)); selection.current += 1; setSelectedId(null); setFetched(null); setDetailError('');
       }}>{queues.map((item, index) => <option key={item.label} value={index}>{item.label}</option>)}</select>
+      {queue === 0 && pending.length > 0 && !query && <div className="list-filter" role="group" aria-label="Filtrar expedientes"><button type="button" className={`chip ${onlyPending ? 'active' : ''}`} aria-pressed={onlyPending} onClick={() => setShowAll(false)}>Por atender ({pending.length})</button><button type="button" className={`chip ${onlyPending ? '' : 'active'}`} aria-pressed={!onlyPending} onClick={() => setShowAll(true)}>Todos ({cases.length})</button></div>}
       {filtered.length ? <CaseTable cases={filtered} onSelect={select}/> : <p className="empty-inline">No hay expedientes que coincidan con esta etapa y búsqueda.</p>}
-      {detail}{documents}</section>
+      <div ref={detailBox}>{detail}{documents}</div></section>
     <div className="uar-policy"><ShieldCheck size={17}/><span><strong>Acceso por rol activo.</strong> Las acciones disponibles dependen del estado del expediente. Verifica identidad y autorización antes de registrar una entrega.</span></div></>;
 }
 
 type Run = (c: CaseData, work: () => Promise<unknown>, success: string) => Promise<boolean>;
-function CaseDetail({ data, slots, busy, call, run, loaded, error, onRetry, onClose }: {
+function CaseDetail({ data, slots, busy, call, run, loaded, error, onRetry, onClose, onAgenda }: {
   data: CaseData; slots: Slot[]; busy: boolean; call: Call; run: Run; loaded: boolean;
-  error: string; onRetry: () => void; onClose: () => void;
+  error: string; onRetry: () => void; onClose: () => void; onAgenda: () => void;
 }) {
-  const [panel, setPanel] = useState<'correct' | 'reschedule' | 'cancel' | 'no-show' | null>(null);
+  const [panel, setPanel] = useState<'correct' | 'reschedule' | 'cancel' | 'no-show' | 'confirm' | null>(null);
   const [checked, setChecked] = useState<ReadonlySet<string>>(new Set());
   const now = useNow();
   const evidence = data.review_evidence;
@@ -100,8 +109,11 @@ function CaseDetail({ data, slots, busy, call, run, loaded, error, onRetry, onCl
       ? <ReasonForm label="Corrección solicitada" submitLabel="Solicitar corrección" placeholder="Describe qué debe corregir el estudiante" busy={busy} onCancel={() => setPanel(null)} onSubmit={reason => post('review/uar', { approved: false, reason }, 'Se solicitó una corrección. El estudiante verá el motivo.')}/>
       : <div className="uar-actions"><button className="button button-outline" disabled={busy} onClick={() => setPanel('correct')}>Solicitar corrección</button><button className="button button-primary" disabled={busy || !canApprove}
         onClick={() => post('review/uar', { approved: true, reason: '', ...(docs ? { checked_documents: [...checked] } : {}) }, 'Revisión aprobada.')}><Check size={16}/> Aprobar revisión</button></div>)}
-    {data.state === 'EN_LEGALIZACION' && <p className="detail-note">En espera de la resolución de SENESCYT.</p>}
-    {data.state === 'PENDIENTE_CONFIRMACION_DEMO' && <div className="uar-actions"><button className="button button-primary" disabled={busy} data-tour="confirm-title" onClick={() => post('confirm', {}, 'El título se marcó como listo para retiro.')}><ShieldCheck size={16}/> Confirmar título listo</button></div>}
+    {data.state === 'EN_LEGALIZACION' && <SenescytHandoff id={data.id}/>}
+    {data.state === 'PENDIENTE_CONFIRMACION_DEMO' && (panel === 'confirm'
+      ? <ConfirmReady freeSlots={slots.length} busy={busy} onAgenda={onAgenda} onCancel={() => setPanel(null)}
+        onConfirm={() => post('confirm', {}, 'El título se marcó como listo para retiro. El estudiante ya puede agendar su turno.')}/>
+      : <div className="uar-actions"><button className="button button-primary" disabled={busy} data-tour="confirm-title" onClick={() => setPanel('confirm')}><ShieldCheck size={16}/> Confirmar título listo</button></div>)}
     {data.state === 'LISTO_PARA_RETIRO' && <p className="detail-note">En espera de que el estudiante agende su retiro.{data.last_cancellation && ` Último turno: ${lastCancellationNames[data.last_cancellation.kind]} el ${prettyDate(data.last_cancellation.at)}. Motivo: ${cancellationReason(data.last_cancellation) || '—'}`}</p>}
     {data.state === 'TURNO_AGENDADO' && (panel === 'reschedule'
       ? <><h4 className="subheading">Reagendar turno</h4><BookingForm slots={slots} current busy={busy} emptyText="No hay cupos libres para reagendar. Publica uno en Agenda." onSubmit={(slotId, reason) => post('appointment', { slot_id: slotId, reason }, 'Turno reagendado. El estudiante verá la nueva fecha en su solicitud.')}/><button className="text-button" onClick={() => setPanel(null)}>Volver a la entrega</button></>
@@ -116,6 +128,29 @@ function CaseDetail({ data, slots, busy, call, run, loaded, error, onRetry, onCl
             : <button className="text-button" onClick={() => setPanel('cancel')}>Cancelar turno</button>}
         </div></>)}
     {data.state === 'PENDIENTE_CONSTANCIA_ENTREGA' && <CertificateUpload data={data} busy={busy} call={call} run={run}/>}
+  </div>;
+}
+
+/** SENESCYT necesita el ID de la petición para registrar la resolución. */
+function SenescytHandoff({ id }: { id: string }) {
+  const [copy, setCopy] = useState<'idle' | 'done' | 'failed'>('idle');
+  // El navegador puede negar el portapapeles (sin foco o sin permiso): entonces se pide copiarlo a mano.
+  const write = () => navigator.clipboard.writeText(id).then(() => setCopy('done'), () => setCopy('failed'));
+  return <div className="info-panel" data-tour="senescyt-handoff"><strong>En espera de la resolución de SENESCYT</strong>
+    <p>Envía este ID de petición a SENESCYT: lo necesitan para registrar la resolución en el portal.</p>
+    <div className="inline-field"><code className="case-id select-all">{id}</code>{typeof navigator !== 'undefined' && navigator.clipboard && <button type="button" className="button button-outline" onClick={() => void write()}><Copy size={15}/> {copy === 'done' ? 'ID copiado' : 'Copiar ID'}</button>}</div>
+    {copy === 'failed' && <p className="field-error" role="alert">No se pudo copiar. Selecciona el ID y cópialo con Ctrl+C.</p>}
+  </div>;
+}
+
+/** Confirmar habilita la agenda del estudiante y no se deshace: se revisa antes si hay turnos publicados. */
+function ConfirmReady({ freeSlots, busy, onConfirm, onCancel, onAgenda }: { freeSlots: number; busy: boolean; onConfirm: () => void; onCancel: () => void; onAgenda: () => void }) {
+  return <div className="closure-confirm" role="group" aria-label="Confirmar título listo">
+    <p>Confirma solo cuando el título ya pueda retirarse en la UAR. El estudiante verá que puede agendar su retiro y este paso no se puede deshacer desde el portal.</p>
+    {freeSlots > 0
+      ? <p className="alert info-alert" role="status">Hay {freeSlots} turno(s) libres publicados para que el estudiante agende.</p>
+      : <div className="alert error-alert" role="status"><span>No hay turnos publicados. El estudiante verá que su título está listo, pero no podrá agendar hasta que publiques turnos.</span><button type="button" className="text-button" onClick={onAgenda}>Ir a Agenda</button></div>}
+    <div className="modal-actions"><button type="button" className="button button-outline" onClick={onCancel}>Volver</button><button type="button" className="button button-primary" disabled={busy} onClick={onConfirm}><ShieldCheck size={16}/> Sí, el título está listo</button></div>
   </div>;
 }
 
@@ -198,11 +233,13 @@ function CertificateUpload({ data, busy, call, run }: PanelProps) {
 
 function PublishSlot({ busy, act, call, refreshSlots }: { busy: boolean; act: Act; call: Call; refreshSlots: () => Promise<void> }) {
   const [day, setDay] = useState(''); const [time, setTime] = useState(''); const [site, setSite] = useState('');
+  // El campo de fecha no permite bloquear fines de semana: se avisa antes de enviar.
+  const weekend = Boolean(day) && [0, 6].includes(new Date(`${day}T12:00:00Z`).getUTCDay());
   const publish = async (event: FormEvent) => {
     event.preventDefault();
     const name = site.trim();
     const done = await act(async () => { await call('/slots', { id: `${day}-${time}-${name.replaceAll(' ', '-')}`.slice(0, 80), site: name, starts_at: `${day}T${time}:00-05:00`, duration_minutes: 60 }); await refreshSlots(); }, 'Turno publicado para estudiantes.');
     if (done) { setDay(''); setTime(''); }
   };
-  return <section className="card summary-card"><div className="section-heading"><div><h2>Publicar un turno</h2><p>Solo se admiten días laborables, entre las 07:00 y las 16:00.</p></div></div><form className="slot-form" data-tour="publish-slot" onSubmit={e => void publish(e)}><label>Fecha<input type="date" value={day} onChange={e => setDay(e.target.value)} required/></label><label>Hora<input type="time" min="07:00" max="15:00" value={time} onChange={e => setTime(e.target.value)} required/></label><label>Sede<input value={site} onChange={e => setSite(e.target.value)} placeholder="Ej. Sangolquí" maxLength={60} required/></label><button className="button button-primary" type="submit" disabled={busy || !day || !time || !site.trim()}><Plus size={16}/> Publicar turno</button></form></section>;
+  return <section className="card summary-card"><div className="section-heading"><div><h2>Publicar un turno</h2><p>Solo se admiten días laborables, entre las 07:00 y las 16:00.</p></div></div><form className="slot-form" data-tour="publish-slot" onSubmit={e => void publish(e)}><label>Fecha<input type="date" value={day} onChange={e => setDay(e.target.value)} aria-invalid={weekend} aria-describedby="slot-day-error" required/>{weekend && <span className="field-error" id="slot-day-error" role="alert">Elige un día de lunes a viernes.</span>}</label><label>Hora<input type="time" min="07:00" max="15:00" value={time} onChange={e => setTime(e.target.value)} required/></label><label>Sede<input value={site} onChange={e => setSite(e.target.value)} placeholder="Ej. Sangolquí" maxLength={60} required/></label><button className="button button-primary" type="submit" disabled={busy || !day || weekend || !time || !site.trim()}><Plus size={16}/> Publicar turno</button></form></section>;
 }

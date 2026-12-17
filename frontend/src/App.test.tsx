@@ -92,7 +92,9 @@ test('SENESCYT: envía la resolución al expediente y muestra el comprobante del
   }];
   await startResolution(demoPdf());
   expect(await screen.findByText('Resolución registrada para c1')).toBeTruthy();
-  expect(screen.getByText(/doc1 · Pendiente de confirmación/)).toBeTruthy();
+  screen.getByText('Estado de la petición: Pendiente de confirmación');
+  screen.getByText('Firma: válida (verificación de demostración)');
+  expect(screen.queryByText(/doc1/)).toBeNull();
   expect(posts()).toEqual([{
     method: 'POST', path: '/cases/c1/documents', body: {
       kind: 'resolucion', media_type: 'application/pdf', file_name: 'resolucion.pdf',
@@ -414,8 +416,10 @@ test('agenda: muestra ambos mensajes, no pide datos del familiar y reserva', asy
   const user = open('estudiante', baseCase('LISTO_PARA_RETIRO'));
   await user.click(await button('Agendar retiro'));
   const form = (await button(/Confirmar turno/)).closest('form')!;
-  within(form).getByText(PERSONAL_MESSAGE);
-  within(form).getByText(FAMILY_MESSAGE);
+  // Las indicaciones aparecen una sola vez en la página, fuera del formulario.
+  screen.getByText(PERSONAL_MESSAGE);
+  screen.getByText(FAMILY_MESSAGE);
+  expect(within(form).queryByText(PERSONAL_MESSAGE)).toBeNull();
   expect(form.querySelectorAll('textarea,input:not([type=radio])')).toHaveLength(0);
   await user.click(within(form).getByRole('radio', { name: /Sangolquí/ }));
   await user.click(await button(/Confirmar turno/));
@@ -441,6 +445,7 @@ test('director: resalta materias y requisitos pendientes de la malla', async () 
   expect(pendingSummary).toContain('Requisitos pendientes: Prácticas.');
   expect(screen.getByText('Física').closest('tr')?.classList.contains('curriculum-row-pending')).toBe(true);
   expect(screen.getByText('Prácticas').parentElement?.classList.contains('curriculum-item-pending')).toBe(true);
+  screen.getByText(/No puedes aprobar mientras la malla tenga materias o requisitos pendientes/);
 });
 
 test('agenda: si otra persona toma el turno se avisa y se recargan los horarios', async () => {
@@ -603,7 +608,7 @@ test('UAR: filtra expedientes por etapa del trámite', async () => {
 test('solicitud: un rechazo de la API se muestra dentro del formulario', async () => {
   overrides['GET /careers'] = () => [200, [{ name: 'Medicina', ces_estado: 'vigente' }]];
   overrides['POST /cases'] = () => [409, { detail: 'Ya tienes una solicitud activa para esta carrera' }];
-  const user = open('estudiante', baseCase('SOLICITADO'));
+  const user = open('estudiante', baseCase('SOLICITADO', { career: 'Ingeniería Civil' }));
   await user.click(await button('Nueva solicitud'));
   await user.selectOptions(await screen.findByLabelText('Carrera'), 'Medicina');
   await user.click(await button(/Enviar solicitud/));
@@ -653,3 +658,83 @@ test('varias solicitudes: el estudiante ve primero la que espera una acción suy
   await screen.findByText(/Falta el acta de grado/);
   expect((screen.getByLabelText('Solicitud') as HTMLSelectElement).value).toBe('c1');
 });
+
+test('solicitud: no ofrece las carreras con una solicitud en curso', async () => {
+  overrides['GET /careers'] = () => [200, [{ name: 'Medicina', ces_estado: 'vigente' }, { name: 'Ingeniería Civil', ces_estado: 'vigente' }]];
+  const user = open('estudiante', baseCase('SOLICITADO'));
+  await user.click(await button('Nueva solicitud'));
+  await screen.findByRole('option', { name: 'Ingeniería Civil' });
+  expect(screen.queryByRole('option', { name: 'Medicina' })).toBeNull();
+  screen.getByText(/en las que no tienes una solicitud en curso/);
+});
+
+test('avisos: la campana cuenta lo que espera al rol y abre el expediente', async () => {
+  const user = open('uar', baseCase('PENDIENTE_CONFIRMACION_DEMO', { updated_at: '2027-02-10T15:00:00Z', student_username: 'ana' }));
+  await user.click(await button('Avisos: 1 nuevo(s)'));
+  const dialog = await screen.findByRole('dialog');
+  within(dialog).getByText('SENESCYT registró la resolución: confirma el título');
+  within(dialog).getByText('Nuevo');
+  await user.click(within(dialog).getByRole('button', { name: 'Abrir' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  await button(/Confirmar título listo/);
+  screen.getByRole('button', { name: 'Avisos' });
+});
+
+test('UAR: confirmar el título pide confirmación y avisa si no hay turnos', async () => {
+  overrides['GET /slots'] = () => [200, []];
+  const user = open('uar', baseCase('PENDIENTE_CONFIRMACION_DEMO'));
+  await user.click(await button(/Ver expediente/));
+  await user.click(await button(/Confirmar título listo/));
+  expect(posts()).toEqual([]);
+  await screen.findByText(/No hay turnos publicados/);
+  overrides['POST /cases/c1/confirm'] = () => [200, (current = baseCase('LISTO_PARA_RETIRO'))];
+  await user.click(await button(/Sí, el título está listo/));
+  await waitFor(() => expect(posts()).toEqual([{ method: 'POST', path: '/cases/c1/confirm', body: {} }]));
+});
+
+test('UAR: durante la legalización muestra el ID para SENESCYT y permite copiarlo', async () => {
+  const user = open('uar', baseCase('EN_LEGALIZACION'));
+  await user.click(await button(/Ver expediente/));
+  await screen.findByText(/Envía este ID de petición a SENESCYT/);
+  await user.click(await button(/Copiar ID/));
+  await button(/ID copiado/);
+  expect(await navigator.clipboard.readText()).toBe('c1');
+});
+
+test('UAR: la lista muestra primero lo que espera a la UAR', async () => {
+  const waiting = baseCase('SOLICITADO', { id: 'c0', career: 'Ingeniería Civil', updated_at: '2027-02-12T15:00:00Z' });
+  overrides['GET /cases'] = () => [200, [waiting, baseCase('CURRICULO_APROBADO', { updated_at: '2027-02-01T15:00:00Z' })]];
+  const user = open('uar', waiting);
+  await button('Por atender (1)');
+  expect(screen.queryByText('Ingeniería Civil')).toBeNull();
+  await user.click(await button('Todos (2)'));
+  const rows = screen.getAllByRole('row').slice(1).map(row => row.textContent);
+  expect(rows[0]).toContain('Medicina');
+  expect(rows[1]).toContain('Ingeniería Civil');
+});
+
+test('SENESCYT: un ID que no existe se explica sin el mensaje técnico', async () => {
+  mockPdfDigest();
+  overrides['POST /cases/c1/documents'] = () => [404, { detail: 'Expediente inexistente' }];
+  await startResolution(demoPdf());
+  expect((await screen.findByRole('alert')).textContent).toContain('No existe una petición con ese ID');
+});
+
+test('agenda UAR: no deja publicar un turno en fin de semana', async () => {
+  const user = open('uar', baseCase('SOLICITADO'));
+  await user.click(await button('Agenda'));
+  fireEvent.change(await screen.findByLabelText(/Fecha/), { target: { value: '2027-03-06' } });
+  await screen.findByText('Elige un día de lunes a viernes.');
+  expect((await button(/Publicar turno/)).disabled).toBe(true);
+});
+
+test('saludo: usa el nombre visible y, si no hay, no muestra el usuario', async () => {
+  sessionStorage.setItem('portal-display-name', 'Ana Pérez');
+  open('estudiante', baseCase('SOLICITADO'));
+  await screen.findByRole('heading', { name: 'Hola, Ana Pérez' });
+  cleanup();
+  sessionStorage.removeItem('portal-display-name');
+  open('estudiante', baseCase('SOLICITADO'));
+  await screen.findByRole('heading', { name: 'Hola' });
+});
+
