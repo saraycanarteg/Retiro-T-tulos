@@ -13,9 +13,9 @@
   margin: 0;
 }
 
-.admin-card-heading {
+.admin-card .admin-card-heading {
   justify-content: flex-start;
-  align-items: flex-start;
+  align-items: center;
 }
 
 .admin-heading-icon {
@@ -36,7 +36,7 @@
   color: #42556d;
 }
 
-.admin-card .admin-fields .form-control { min-width: 0; font-size: .8rem; }
+.admin-card .admin-fields .form-control { min-width: 0; font-size: .8rem; font-weight: 400; }
 .admin-card input[type="checkbox"] { accent-color: #00804c; vertical-align: middle; }
 .admin-card .alert,
 .admin-card output { font-size: .78rem; overflow-wrap: anywhere; }
