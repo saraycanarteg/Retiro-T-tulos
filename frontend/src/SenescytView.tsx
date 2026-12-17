@@ -13,7 +13,7 @@ type Receipt = {
 const CASE_ID = /^[A-Za-z0-9_-]+$/;
 const verificationLabels: Record<string, string> = {
   VALIDA: 'Verificación válida',
-  INVALIDA: 'Verificación no válida',
+  FALLIDA: 'Verificación fallida',
   PENDIENTE_REVOCACION: 'Pendiente de comprobar la revocación',
   PENDIENTE: 'Verificación pendiente',
 };

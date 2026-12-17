@@ -36,10 +36,24 @@ export type CaseData = {
   delivery_certificate?: CaseDocument | null;
   review_evidence?: ReviewEvidence;
   detained_stage?: DetainedStage | null;
+  resubmission?: Resubmission | null;
+  last_cancellation?: LastCancellation | null;
   legalized_at?: string | null;
   delivered_at?: string | null;
 };
 export type DetainedStage = 'curricular' | 'uar';
+/** Reingreso pendiente de revisión: lo que el estudiante corrigió y lo que se le había observado. */
+export type Resubmission = { at: string | null; stage: DetainedStage; note: string; previous_reason: string };
+export type CancellationKind = 'estudiante' | 'uar' | 'inasistencia' | 'cierre';
+export type LastCancellation = { at: string | null; kind: CancellationKind; reason: string };
+export const cancellationNames: Record<CancellationKind, string> = {
+  estudiante: 'Cancelaste tu turno',
+  uar: 'La UAR canceló tu turno',
+  inasistencia: 'La UAR registró que no asististe a tu turno',
+  cierre: 'Tu turno se canceló porque la sede no atenderá ese día',
+};
+// El backend antepone «Cierre de sede: » al motivo; el aviso ya lo dice.
+export const cancellationReason = (data: LastCancellation) => data.kind === 'cierre' ? data.reason.replace(/^Cierre de sede:\s*/, '') : data.reason;
 export type CesStatus = 'vigente' | 'no_vigente_habilitado' | 'no_vigente';
 export type Career = {
   id?: string; name: string; ces_estado: CesStatus; eligible?: boolean;
