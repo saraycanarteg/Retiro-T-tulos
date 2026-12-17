@@ -1,2 +1,5 @@
 # Los scripts se montan en contenedores Linux: con CRLF (checkout en Windows) sh no los ejecuta.
 *.sh text eol=lf
+
+# Diagramas de Network Notepad: conservar los bytes exactos para que el programa los reabra igual.
+*.ndg binary
