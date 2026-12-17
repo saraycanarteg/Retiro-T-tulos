@@ -11,6 +11,22 @@ type Receipt = {
 };
 
 const CASE_ID = /^[A-Za-z0-9_-]+$/;
+const verificationLabels: Record<string, string> = {
+  VALIDA: 'Verificación válida',
+  FALLIDA: 'Verificación fallida',
+  PENDIENTE_REVOCACION: 'Pendiente de comprobar la revocación',
+  PENDIENTE: 'Verificación pendiente',
+};
+const verificationLabel = (status: string) => verificationLabels[status] ?? 'Estado de verificación no disponible';
+
+function resolutionError(cause: unknown): string {
+  if (cause instanceof ApiError) {
+    if (cause.status === 404) return 'No encontramos esa petición. Revisa el identificador recibido de la UAR.';
+    if (cause.status === 409) return 'No se pudo registrar la resolución en el estado actual. Confirma con la UAR que la petición esté en legalización.';
+    if (cause.status === 403) return 'Tu sesión no tiene permiso para registrar esta resolución. Inicia sesión nuevamente o consulta a la UAR.';
+  }
+  return errorMessage(cause);
+}
 
 export function SenescytView({ call }: Readonly<{ call: Call }>) {
   const [caseId, setCaseId] = useState('');
@@ -57,7 +73,7 @@ export function SenescytView({ call }: Readonly<{ call: Call }>) {
         setNeedsSignature(true);
         setError('El servidor exige el archivo de firma. Adjunta el que generó el sistema de firma junto con el PDF.');
       } else {
-        setError(errorMessage(cause));
+        setError(resolutionError(cause));
       }
     } finally {
       setBusy(false);
@@ -69,7 +85,7 @@ export function SenescytView({ call }: Readonly<{ call: Call }>) {
       <div className="section-heading">
         <div>
           <h2>Resolución de legalización</h2>
-          <p>Ingresa el ID de la petición que te proporcionó la UAR y adjunta la resolución.</p>
+          <p>Copia el identificador que te entregó la UAR, adjunta la resolución y revisa el comprobante al enviarla.</p>
         </div>
       </div>
       <form onSubmit={submit}>
@@ -103,7 +119,7 @@ export function SenescytView({ call }: Readonly<{ call: Call }>) {
         <div className="info-panel" data-tour="resolution-receipt" role="status">
           <strong>Resolución registrada para {confirmation.id}</strong>
           <p>Documento {confirmation.receipt.document.id} · {stateName(confirmation.receipt.state)}</p>
-          <p>Verificación{confirmation.receipt.demo ? ' de demostración' : ''} {confirmation.receipt.document.verification_status}</p>
+          <p>{verificationLabel(confirmation.receipt.document.verification_status)}{confirmation.receipt.demo ? ' · Demostración' : ''}</p>
           {confirmation.receipt.verification?.reason && <p>{confirmation.receipt.verification.reason}</p>}
         </div>
       )}

@@ -105,7 +105,7 @@ test('SENESCYT: muestra el rechazo del servidor y conserva la petición para rei
   mockPdfDigest();
   overrides['POST /cases/c1/documents'] = () => [409, { detail: 'El expediente no está en legalización.' }];
   await startResolution(demoPdf());
-  expect((await screen.findByRole('alert')).textContent).toContain('El expediente no está en legalización.');
+  expect((await screen.findByRole('alert')).textContent).toContain('Confirma con la UAR');
   expect((screen.getByLabelText('ID de la petición') as HTMLInputElement).value).toBe('c1');
   expect(screen.queryByText(/Resolución registrada para/)).toBeNull();
 });
@@ -521,6 +521,8 @@ test('retiro personal: solo pide la cédula original', async () => {
   expect((await button('Registrar entrega')).disabled).toBe(true);
   await user.click(screen.getByRole('checkbox', { name: /cédula original/ }));
   await user.click(await button('Registrar entrega'));
+  expect(posts()).toHaveLength(0);
+  await user.click(await button('Confirmar entrega'));
   await waitFor(() => expect(posts()[0].body).toEqual({ identity_checked: true, recipient: 'estudiante' }));
 });
 
@@ -531,6 +533,8 @@ test('retiro familiar: exige identidad y autorización', async () => {
   expect((await button('Registrar entrega')).disabled).toBe(true);
   await user.click(screen.getByRole('checkbox', { name: /autorización firmada/ }));
   await user.click(await button('Registrar entrega'));
+  expect(posts()).toHaveLength(0);
+  await user.click(await button('Confirmar entrega'));
   await waitFor(() => expect(posts()[0].body).toEqual({ identity_checked: true, recipient: 'familiar' }));
 });
 
@@ -580,6 +584,20 @@ test('sesión vencida: vuelve al inicio de sesión y borra el token', async () =
   await screen.findByText('Tu sesión terminó. Inicia sesión nuevamente.');
   await button(/Iniciar sesión/);
   expect(sessionStorage.getItem('portal-access-token')).toBeNull();
+});
+
+test('UAR: filtra expedientes por etapa del trámite', async () => {
+  overrides['GET /cases'] = () => [200, [
+    baseCase('CURRICULO_APROBADO', { id: 'revision1' }),
+    baseCase('EN_LEGALIZACION', { id: 'legalizacion1' }),
+    baseCase('TURNO_AGENDADO', { id: 'retiro1' }),
+  ]];
+  const user = open('uar', baseCase('SOLICITADO'));
+  await screen.findByText('revision1');
+  await user.selectOptions(screen.getByLabelText('Etapa del trámite'), '2');
+  expect(screen.getByText('legalizacion1')).toBeTruthy();
+  expect(screen.queryByText('revision1')).toBeNull();
+  expect(screen.queryByText('retiro1')).toBeNull();
 });
 
 test('solicitud: un rechazo de la API se muestra dentro del formulario', async () => {

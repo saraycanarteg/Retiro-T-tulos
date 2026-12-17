@@ -8,9 +8,17 @@ import { type Act, AppointmentCard, appointmentStarted, BookingForm, CaseTable, 
 
 type Props = { page: string; cases: CaseData[]; slots: Slot[]; busy: boolean; act: Act; call: Call; setError: (message: string) => void; refreshSlots: () => Promise<void>; download: (caseId: string, documentId: string, name: string) => Promise<void>; downloadProvisional: (caseId: string) => Promise<void> };
 const deliveryStates = ['TURNO_AGENDADO', 'PENDIENTE_CONSTANCIA_ENTREGA'];
+const queues = [
+  { label: 'Todas las etapas', states: [] },
+  { label: 'Revisión', states: ['SOLICITADO', 'CURRICULO_APROBADO', 'DETENIDO'] },
+  { label: 'Legalización', states: ['EN_LEGALIZACION', 'PENDIENTE_CONFIRMACION_DEMO'] },
+  { label: 'Retiro y entrega', states: ['LISTO_PARA_RETIRO', ...deliveryStates] },
+  { label: 'Finalizados', states: ['ENTREGADO'] },
+];
 
 export function UarView({ page, cases, slots, busy, act, call, setError, refreshSlots, download, downloadProvisional }: Props) {
   const [search, setSearch] = useState('');
+  const [queue, setQueue] = useState(0);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [fetched, setFetched] = useState<CaseData | null>(null);
   const [detailError, setDetailError] = useState('');
@@ -45,10 +53,17 @@ export function UarView({ page, cases, slots, busy, act, call, setError, refresh
   if (page === 'Entregas') return <section className="card summary-card"><div className="section-heading"><div><h2>Entregas pendientes</h2><p>Verifica la identidad antes de confirmar cualquier entrega.</p></div></div><CaseTable cases={cases.filter(c => deliveryStates.includes(c.state))} onSelect={select}/>{selected && deliveryStates.includes(selected.state) && <>{detail}{documents}</>}</section>;
 
   const query = search.trim().toLowerCase();
-  const filtered = cases.filter(c => `${c.id} ${c.career} ${c.student_username ?? ''}`.toLowerCase().includes(query));
-  const find = (event: FormEvent) => { event.preventDefault(); if (!search.trim()) return; if (filtered.length) { select(filtered[0]); return; } void call<CaseData>(`/cases/${encodeURIComponent(search.trim())}`).then(result => select(result, true)).catch(error => setError(errorMessage(error, 'No se encontró el expediente.'))); };
+  const filtered = cases.filter(c =>
+    (!queues[queue].states.length || queues[queue].states.includes(c.state)) &&
+    `${c.id} ${c.career} ${c.student_username ?? ''}`.toLowerCase().includes(query));
+  const find = (event: FormEvent) => { event.preventDefault(); if (!search.trim()) return; if (filtered.length) { select(filtered[0]); return; } void call<CaseData>(`/cases/${encodeURIComponent(search.trim())}`).then(result => { setQueue(0); select(result, true); }).catch(error => setError(errorMessage(error, 'No se encontró el expediente.'))); };
   return <><div className="metric-grid"><Metric icon={<FileText size={19}/>} label="Expedientes activos" value={String(cases.filter(c => c.state !== 'ENTREGADO').length)} tone="blue"/><Metric icon={<Clock3 size={19}/>} label="Pendientes de revisión" value={String(cases.filter(c => ['CURRICULO_APROBADO', 'PENDIENTE_CONFIRMACION_DEMO'].includes(c.state)).length)} tone="yellow"/><Metric icon={<CalendarDays size={19}/>} label="Turnos disponibles" value={String(slots.length)} tone="green"/></div>
-    <section className="card summary-card"><div className="section-heading"><div><h2>{page === 'Expedientes' ? 'Expedientes' : 'Trámites recientes'}</h2><p>Revisa el estado y gestiona cada trámite.</p></div><form className="search-box" role="search" onSubmit={find}><Search size={17}/><input value={search} onChange={e => setSearch(e.target.value)} aria-label="Buscar expedientes" placeholder="Expediente, estudiante o carrera"/></form></div><CaseTable cases={filtered} onSelect={select}/>{detail}{documents}</section>
+    <section className="card summary-card"><div className="section-heading"><div><h2>{page === 'Expedientes' ? 'Expedientes' : 'Trámites recientes'}</h2><p>Revisa el estado y gestiona cada trámite.</p></div><form className="search-box" role="search" onSubmit={find}><Search size={17}/><input value={search} onChange={e => setSearch(e.target.value)} aria-label="Buscar expedientes" placeholder="Expediente, estudiante o carrera"/></form></div><label className="field-label" htmlFor="uar-queue">Etapa del trámite</label>
+      <select id="uar-queue" className="form-control uar-queue-filter" value={queue} onChange={event => {
+        setQueue(Number(event.target.value)); selection.current += 1; setSelectedId(null); setFetched(null); setDetailError('');
+      }}>{queues.map((item, index) => <option key={item.label} value={index}>{item.label}</option>)}</select>
+      {filtered.length ? <CaseTable cases={filtered} onSelect={select}/> : <p className="empty-inline">No hay expedientes que coincidan con esta etapa y búsqueda.</p>}
+      {detail}{documents}</section>
     <div className="uar-policy"><ShieldCheck size={17}/><span><strong>Acceso por rol activo.</strong> Las acciones disponibles dependen del estado del expediente. Verifica identidad y autorización antes de registrar una entrega.</span></div></>;
 }
 
@@ -140,15 +155,26 @@ function DeliveryForm({ data, busy, call, run }: PanelProps) {
   const [identity, setIdentity] = useState(false);
   const [authorization, setAuthorization] = useState(false);
   const [rejecting, setRejecting] = useState(false);
+  const [confirming, setConfirming] = useState(false);
   const ready = recipient !== null && identity && (recipient === 'estudiante' || authorization);
   const choose = (value: Recipient) => { setRecipient(value); setIdentity(false); setAuthorization(false); };
-  const deliver = (event: FormEvent) => { event.preventDefault(); if (ready) void run(data, () => call(`/cases/${data.id}/deliver`, { identity_checked: true, recipient }), recipient === 'familiar' ? 'Retiro registrado. Falta cargar la constancia de entrega.' : 'Entrega registrada correctamente.'); };
+  const deliver = (event: FormEvent) => { event.preventDefault(); if (ready && !confirming) setConfirming(true); };
   // La API audita el rechazo y responde 409 a propósito: aquí ese código confirma el registro.
   const reject = async (reason: string) => {
     const done = await run(data, () => call(`/cases/${data.id}/deliver`, { identity_checked: false, recipient, reason }).catch(error => { if (!(error instanceof ApiError && error.status === 409)) throw error; }), 'Entrega rechazada. El motivo quedó registrado.');
     if (done) setRejecting(false);
   };
   if (rejecting) return <ReasonForm label="Motivo del rechazo" submitLabel="Registrar rechazo" placeholder="Ej. falta la autorización firmada" busy={busy} onCancel={() => setRejecting(false)} onSubmit={reason => void reject(reason)}/>;
+  if (confirming && ready) return <div className="info-panel" role="group" aria-label="Confirmación de entrega">
+    <strong>Confirma la entrega</strong>
+    <p>Retira: {recipient === 'familiar' ? 'un familiar autorizado' : 'el estudiante'}. Expediente: {data.id}.</p>
+    {recipient === 'familiar' && <p>Después deberás cargar la constancia firmada de entrega.</p>}
+    <div className="uar-actions"><button type="button" className="button button-outline" onClick={() => setConfirming(false)}>Volver a revisar</button>
+      <button type="button" className="button button-primary" disabled={busy} onClick={() => void run(data,
+        () => call(`/cases/${data.id}/deliver`, { identity_checked: true, recipient }),
+        recipient === 'familiar' ? 'Retiro registrado. Falta cargar la constancia de entrega.' : 'Entrega registrada correctamente.'
+      )}>Confirmar entrega</button></div>
+  </div>;
   return <form className="stack-form" data-tour="delivery-form" onSubmit={deliver}>
     <fieldset className="choice-group"><legend>¿Quién retira el título?</legend>
       <label><input type="radio" name={`${id}-recipient`} checked={recipient === 'estudiante'} onChange={() => choose('estudiante')}/> Estudiante</label>
