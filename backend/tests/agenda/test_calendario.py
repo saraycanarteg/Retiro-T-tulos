@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.modules.agenda.calendario import (
     CalendarioError,
+    CalendarioNoDisponible,
     TransicionCalendarioInvalida,
     VersionNoEncontrada,
     crear_version_calendario,
@@ -242,9 +243,15 @@ def test_bloquea_nacional_local_canton_sede_y_cierre(db_engine):
         assert es_dia_habil(session, sede_id=quito, dia=date(2027, 7, 8)) is True
 
 
-def test_fallback_nacional_2027_sin_version_publicada(db_engine):
+def test_fallback_nacional_sin_version_publicada(db_engine):
     sede = _sede(db_engine)
     with Session(db_engine) as session:
         assert es_dia_habil(session, sede_id=sede, dia=date(2027, 5, 24)) is False
         assert es_dia_habil(session, sede_id=sede, dia=date(2027, 5, 25)) is True
-        assert es_dia_habil(session, sede_id=sede, dia=date(2026, 5, 25)) is True
+        # 2026 también tiene respaldo: el 24 de mayo (domingo) se traslada al lunes 25.
+        assert es_dia_habil(session, sede_id=sede, dia=date(2026, 5, 25)) is False
+        assert es_dia_habil(session, sede_id=sede, dia=date(2026, 5, 26)) is True
+        assert es_dia_habil(session, sede_id=sede, dia=date(2026, 12, 25)) is False
+        # Sin calendario publicado ni respaldo integrado no se asume día hábil.
+        with pytest.raises(CalendarioNoDisponible):
+            es_dia_habil(session, sede_id=sede, dia=date(2029, 5, 28))

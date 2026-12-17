@@ -311,6 +311,52 @@ def test_revocation_ocsp_crl_and_fail_closed_unknown_or_stale():
     )
 
 
+def test_historical_reverification_fetches_current_crl(monkeypatch):
+    ca, profile, _, _ = _make_active_setup()
+    key, cert = ca.issue_signer(
+        "Firmante con punto CRL",
+        algorithm="ECDSA-P256",
+        crl_distribution_url="https://crl.example.test/issuer.crl",
+    )
+    stale = datetime.now(timezone.utc) - timedelta(days=2)
+    bundle = SignatureBundle.model_validate(
+        sign_document(
+            case_id="case-1",
+            kind="resolucion",
+            content_bytes=SAMPLE_PDF,
+            profile_id=profile.profile_id,
+            signer_key=key,
+            signer_cert=cert,
+            ca_cert=ca.certificate,
+            ocsp_response_der=ca.build_ocsp_response(cert, status="unknown"),
+            crl_der=ca.build_crl(
+                last_update=stale,
+                next_update=stale + timedelta(hours=1),
+            ),
+        )
+    )
+    fetched_urls: list[str] = []
+    monkeypatch.setattr(
+        "app.modules.cripto.verifier._fetch_crl_der",
+        lambda url: fetched_urls.append(url) or ca.build_crl(),
+    )
+
+    result = verify_document_signature(
+        case_id="case-1",
+        kind="resolucion",
+        content_bytes=SAMPLE_PDF,
+        bundle=bundle,
+        profile=profile,
+        expected_role_scope="SENESCYT_MINEDEC",
+        is_historical=True,
+        refresh_revocation=True,
+    )
+
+    assert fetched_urls == ["https://crl.example.test/issuer.crl"]
+    assert result.status == "VALIDA"
+    assert result.revocation_status == "GOOD"
+
+
 def test_profile_rejects_obsolete_algorithms_and_enforces_anti_downgrade():
     ca = TestCA.create("ca-obsolete", "SENESCYT_MINEDEC")
     with pytest.raises(ValidationError):

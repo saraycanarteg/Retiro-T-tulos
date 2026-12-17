@@ -23,6 +23,8 @@ class Case:
     recipient: str | None = None
     delivery_certificate: dict | None = None
     detained_stage: str | None = None
+    legalized_at: str | None = None
+    delivered_at: str | None = None
     history: list = field(default_factory=list)
 
 

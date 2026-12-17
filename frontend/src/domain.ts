@@ -35,9 +35,22 @@ export type CaseData = {
   documents?: CaseDocument[];
   delivery_certificate?: CaseDocument | null;
   review_evidence?: ReviewEvidence;
+  detained_stage?: DetainedStage | null;
+  legalized_at?: string | null;
+  delivered_at?: string | null;
 };
-export type Provisional = { watermark: string; issued_at: string; career: string };
-
+export type DetainedStage = 'curricular' | 'uar';
+export type CesStatus = 'vigente' | 'no_vigente_habilitado' | 'no_vigente';
+export type Career = {
+  id?: string; name: string; ces_estado: CesStatus; eligible?: boolean;
+  director_id?: string | null; director_username?: string | null;
+};
+export const cesNames: Record<CesStatus, string> = {
+  vigente: 'Vigente', no_vigente_habilitado: 'No vigente habilitada', no_vigente: 'No vigente (sin emisión)',
+};
+export const detainedStageNames: Record<DetainedStage, string> = {
+  curricular: 'Revisión curricular', uar: 'Revisión UAR',
+};
 export const stateNames: Record<string, string> = {
   SOLICITADO: 'Solicitud recibida',
   CURRICULO_APROBADO: 'Validación curricular aprobada',
@@ -53,12 +66,14 @@ export const stateName = (state: string) => stateNames[state] ?? state;
 
 export const steps = ['Solicitud recibida', 'Revisión curricular', 'Revisión UAR', 'Legalización', 'Listo para retiro'];
 // Índice de la etapa en curso; steps.length significa que todas terminaron.
-// DETENIDO queda en 0 porque la API no informa al estudiante en qué etapa se detuvo.
+// DETENIDO se ubica en la etapa que lo detuvo (`detained_stage`); sin ese dato queda en 0.
+const stepByStage: Record<DetainedStage, number> = { curricular: 1, uar: 2 };
 const stepByState: Record<string, number> = {
   DETENIDO: 0, SOLICITADO: 1, CURRICULO_APROBADO: 2, EN_LEGALIZACION: 3, PENDIENTE_CONFIRMACION_DEMO: 3,
   LISTO_PARA_RETIRO: 4, TURNO_AGENDADO: 4, PENDIENTE_CONSTANCIA_ENTREGA: 4, ENTREGADO: steps.length,
 };
-export const progressOf = (state: string) => stepByState[state] ?? 0;
+export const progressOf = (state: string, stage?: DetainedStage | null) =>
+  state === 'DETENIDO' && stage ? stepByStage[stage] ?? 0 : stepByState[state] ?? 0;
 
 type Guide = { next: string; message: string };
 export const studentGuide: Record<string, Guide> = {
@@ -68,7 +83,7 @@ export const studentGuide: Record<string, Guide> = {
   EN_LEGALIZACION: { next: 'Esperar la legalización', message: 'Estamos gestionando la legalización de tu título. Mientras tanto puedes consultar la copia provisional.' },
   PENDIENTE_CONFIRMACION_DEMO: { next: 'Confirmación de la UAR', message: 'Recibimos la versión legalizada. La UAR confirmará cuando puedas retirarla.' },
   LISTO_PARA_RETIRO: { next: 'Agendar tu retiro', message: 'Tu título está listo. Agenda un turno para retirarlo.' },
-  TURNO_AGENDADO: { next: 'Asistir a tu turno', message: 'Tienes un turno reservado. Si no puedes asistir, reagéndalo indicando el motivo.' },
+  TURNO_AGENDADO: { next: 'Asistir a tu turno', message: 'Tienes un turno reservado. Si no puedes asistir, reagéndalo o cancélalo indicando el motivo.' },
   PENDIENTE_CONSTANCIA_ENTREGA: { next: 'Cierre de la UAR', message: 'Tu familiar retiró el título. La UAR está registrando la constancia de entrega.' },
   ENTREGADO: { next: 'Trámite finalizado', message: 'Tu título fue entregado. El trámite terminó.' },
 };

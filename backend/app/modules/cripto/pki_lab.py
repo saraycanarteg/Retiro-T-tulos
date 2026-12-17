@@ -143,6 +143,7 @@ class TestCA:
         valid_days: int = 365,
         expired: bool = False,
         digital_signature: bool = True,
+        crl_distribution_url: str | None = None,
         now: datetime | None = None,
     ) -> tuple[Any, x509.Certificate]:
         current = now or datetime.now(timezone.utc)
@@ -180,7 +181,24 @@ class TestCA:
                 ),
                 critical=True,
             )
-            .sign(private_key=self.private_key, algorithm=_cert_sign_hash(self.private_key))
+        )
+        if crl_distribution_url is not None:
+            cert = cert.add_extension(
+                x509.CRLDistributionPoints(
+                    [
+                        x509.DistributionPoint(
+                            full_name=[x509.UniformResourceIdentifier(crl_distribution_url)],
+                            relative_name=None,
+                            reasons=None,
+                            crl_issuer=None,
+                        )
+                    ]
+                ),
+                critical=False,
+            )
+        cert = cert.sign(
+            private_key=self.private_key,
+            algorithm=_cert_sign_hash(self.private_key),
         )
         return key, cert
 

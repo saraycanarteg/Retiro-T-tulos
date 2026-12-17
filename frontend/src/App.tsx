@@ -1,16 +1,16 @@
 import { type FormEvent, useEffect, useRef, useState } from 'react';
-import { Activity, ArrowRight, Bell, CalendarDays, CheckCircle2, CircleHelp, Eye, EyeOff, FileText, GraduationCap, LayoutDashboard, LogOut, Menu, Plus, Settings2, ShieldCheck, Users, X } from 'lucide-react';
-import { API, ApiError, type Call, downloadDocument, errorDetail, errorMessage, request } from './api';
-import { AuditView, CalendarAdmin, CryptoView } from './AdminView';
+import { Activity, ArrowRight, Bell, BookOpen, CalendarDays, CheckCircle2, CircleHelp, Eye, EyeOff, FileText, GraduationCap, LayoutDashboard, LogOut, Menu, Plus, Settings2, ShieldCheck, Users, X } from 'lucide-react';
+import { API, ApiError, asList, type Call, downloadDocument, downloadProvisionalCopy, errorDetail, errorMessage, request } from './api';
+import { AuditView, CalendarAdmin, CareerAdmin, CryptoView } from './AdminView';
 import './admin.css';
 import { type PortalPanel, PortalPanels } from './PortalPanels';
 import { Tutorial } from './Tutorial';
 import { loginSteps, roleSteps } from './tutorialSteps';
-import type { CaseData, Provisional, Role, Slot } from './domain';
+import type { Career, CaseData, Role, Slot } from './domain';
 import { DirectorView } from './DirectorView';
 import { SenescytView } from './SenescytView';
 import { type Act, Modal } from './shared';
-import { ProvisionalCopy, StudentView } from './StudentView';
+import { StudentView } from './StudentView';
 import { UarView } from './UarView';
 
 type Session = { role: Role; user: string; userId: string; accessToken?: string };
@@ -30,13 +30,15 @@ const navigationByRole = {
   uar: [
     { name: 'Resumen', icon: LayoutDashboard }, { name: 'Expedientes', icon: FileText },
     { name: 'Agenda', icon: CalendarDays }, { name: 'Entregas', icon: Users },
-    { name: 'Calendario y sedes', icon: CalendarDays }, { name: 'Perfiles y verificación', icon: ShieldCheck },
+    { name: 'Calendario y sedes', icon: CalendarDays }, { name: 'Carreras', icon: BookOpen },
+    { name: 'Perfiles y verificación', icon: ShieldCheck },
     { name: 'Auditoría', icon: Activity },
   ],
   senescyt: [{ name: 'Registrar resolución', icon: FileText }],
 };
 const adminPageDescriptions: Record<string, string> = {
   'Calendario y sedes': 'Configura los días, horarios y sedes de atención.',
+  'Carreras': 'Mantén el catálogo de carreras y su habilitación CES para emitir títulos.',
   'Perfiles y verificación': 'Administra los perfiles de firma y consulta la verificación de contenido.',
   'Auditoría': 'Revisa la integridad de los eventos y el estado del servicio.',
 };
@@ -60,17 +62,21 @@ export default function App() {
   const [error, setError] = useState('');
   const [loginNotice, setLoginNotice] = useState('');
   const [loading, setLoading] = useState(false);
-  const [modal, setModal] = useState<'request' | 'provisional' | null>(null);
-  const [provisional, setProvisional] = useState<Provisional | null>(null);
+  const [modal, setModal] = useState<'request' | null>(null);
   const [career, setCareer] = useState('');
-  const provisionalRequest = useRef(0);
+  const [careers, setCareers] = useState<Career[] | null>(null);
   const resumeTutorial = useRef(false);
   const isRealSession = Boolean(sessionStorage.getItem('portal-access-token'));
   const navigation = navigationByRole[role];
   const caseData = cases.find(c => c.id === caseId) ?? cases[0] ?? null;
 
-  const closeModal = () => { provisionalRequest.current += 1; setModal(null); setProvisional(null); };
-  const openRequest = () => { setCareer(''); setModal('request'); };
+  const closeModal = () => setModal(null);
+  const openRequest = () => {
+    setCareer(''); setCareers(null); setModal('request');
+    call<unknown>('/careers')
+      .then(list => setCareers(asList<Career>(list).filter(item => item.eligible !== false)))
+      .catch(e => { setCareers([]); setError(errorMessage(e, 'No se pudo cargar el catálogo de carreras.')); });
+  };
   const endSession = (message = '') => {
     resumeTutorial.current = false;
     for (const key of ['session', 'role', 'user']) sessionStorage.removeItem(`portal-demo-${key}`);
@@ -88,6 +94,13 @@ export default function App() {
   };
   const download = async (caseId: string, documentId: string, name: string) => {
     try { await downloadDocument(caseId, documentId, name, user, role); }
+    catch (e) {
+      if (e instanceof ApiError && e.status === 401) endSession('Tu sesión terminó. Inicia sesión nuevamente.');
+      throw e;
+    }
+  };
+  const downloadProvisional = async (caseId: string) => {
+    try { await downloadProvisionalCopy(caseId, user, role); }
     catch (e) {
       if (e instanceof ApiError && e.status === 401) endSession('Tu sesión terminó. Inicia sesión nuevamente.');
       throw e;
@@ -129,16 +142,12 @@ export default function App() {
   const createCase = () => act(async () => { const created = await call<CaseData>('/cases', { career }); closeModal(); return created.id; }, 'Tu solicitud fue enviada correctamente.');
   const openProvisional = async () => {
     if (!caseData) return;
-    const current = ++provisionalRequest.current;
-    setError(''); setProvisional(null); setModal('provisional');
+    setError('');
     try {
-      const copy = await call<Provisional>(`/cases/${caseData.id}/provisional-copy`);
-      if (current === provisionalRequest.current) setProvisional(copy);
+      await downloadProvisional(caseData.id);
     } catch (e) {
-      if (current === provisionalRequest.current) closeModal();
       setError(errorMessage(e, 'Copia provisional no disponible.'));
-      // 410: ya se recibió la versión legalizada; al releer el estado se oculta el acceso (R-11).
-      if (e instanceof ApiError && e.status === 410) await refresh();
+      if (e instanceof ApiError && (e.status === 409 || e.status === 410)) await refresh();
     }
   };
   const logout = async () => {
@@ -197,7 +206,7 @@ export default function App() {
         {role === 'director' && <DirectorView cases={cases} userId={sessionStorage.getItem('portal-user-id') ?? user} busy={loading} act={act} call={call}/>}
         {role === 'senescyt' && <SenescytView call={call}/>}
         {role === 'uar' && renderUarPage(page, call, <UarView page={page} cases={cases} slots={slots} busy={loading} act={act}
-          call={call} setError={setError} refreshSlots={loadSlots} download={download}/>)}
+          call={call} setError={setError} refreshSlots={loadSlots} download={download} downloadProvisional={downloadProvisional}/>)}
       </div>
       <footer className="footer"><span>© 2026 · Portal de titulación</span><span><ShieldCheck size={14}/> Tus datos se gestionan de forma segura</span></footer>
     </main>
@@ -205,14 +214,14 @@ export default function App() {
     <Tutorial steps={roleSteps[role]} initiallyOpen={resumeTutorial.current} onNavigate={navigateTutorial}/>
     {portalPanel && <PortalPanels key={portalPanel} panel={portalPanel} role={role} user={user} cases={cases}
       onClose={() => setPortalPanel(null)} reload={reloadCases} call={call}/>}
-    {modal === 'provisional' && <Modal wide eyebrow="DOCUMENTO EN CONSULTA" title="Copia provisional" onClose={closeModal}><ProvisionalCopy data={provisional} onClose={closeModal}/></Modal>}
-    {modal === 'request' && <Modal eyebrow="NUEVO TRÁMITE" title="Solicitar mi título" onClose={closeModal}><form data-tour="request-form" onSubmit={e => { e.preventDefault(); void createCase(); }}><label className="field-label" htmlFor="career">Carrera</label><select id="career" className="form-control" value={career} onChange={e => setCareer(e.target.value)} required><option value="">Selecciona tu carrera</option><option>Ingeniería en Sistemas</option><option>Ingeniería Civil</option><option>Administración de Empresas</option><option>Ingeniería Electrónica</option><option>Medicina</option></select><p className="field-hint">Verifica que tu información académica esté actualizada antes de continuar.</p><div className="modal-actions"><button type="button" className="button button-outline" onClick={closeModal}>Cancelar</button><button type="submit" className="button button-primary" disabled={!career || loading}>Enviar solicitud <ArrowRight size={16}/></button></div></form></Modal>}
+    {modal === 'request' && <Modal eyebrow="NUEVO TRÁMITE" title="Solicitar mi título" onClose={closeModal}><form data-tour="request-form" onSubmit={e => { e.preventDefault(); void createCase(); }}><label className="field-label" htmlFor="career">Carrera</label><select id="career" className="form-control" value={career} onChange={e => setCareer(e.target.value)} required disabled={careers === null}><option value="">{careers === null ? 'Cargando carreras…' : careers.length ? 'Selecciona tu carrera' : 'No hay carreras disponibles'}</option>{careers?.map(item => <option key={item.name} value={item.name}>{item.name}</option>)}</select><p className="field-hint">Solo aparecen las carreras habilitadas por el CES para emitir títulos. Verifica que tu información académica esté actualizada antes de continuar.</p><div className="modal-actions"><button type="button" className="button button-outline" onClick={closeModal}>Cancelar</button><button type="submit" className="button button-primary" disabled={!career || loading}>Enviar solicitud <ArrowRight size={16}/></button></div></form></Modal>}
   </div>;
 }
 
 function renderUarPage(page: string, call: Call, operationalView: React.ReactNode) {
   switch (page) {
     case 'Calendario y sedes': return <CalendarAdmin call={call}/>;
+    case 'Carreras': return <CareerAdmin call={call}/>;
     case 'Perfiles y verificación': return <CryptoView call={call}/>;
     case 'Auditoría': return <AuditView call={call}/>;
     default: return operationalView;

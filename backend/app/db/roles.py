@@ -7,7 +7,7 @@ Uso típico (dueño/superusuario):
     python scripts/db/roles.py
 
 `espe_app` (rol de la API) no puede hacer DDL ni UPDATE/DELETE sobre
-auditoria.eventos, y solo tiene los privilegios por tabla que usa la API
+auditoria.eventos, y solo tiene los privilegios por tabla/columna que usa la API
 (identidad.usuarios/roles_asignados son de solo lectura). `espe_migrador` es
 opcional: debe ejecutarse después de migrar; para una base nueva, migrar primero
 como dueño/superusuario y luego aprovisionar. En bases existentes la propiedad
@@ -44,6 +44,11 @@ APP_TABLE_PRIVILEGES: dict[str, tuple[str, ...]] = {
     "agenda.feriados": ("SELECT", "INSERT"),
     "auditoria.eventos": ("SELECT", "INSERT"),
 }
+APP_COLUMN_PRIVILEGES: dict[str, dict[str, tuple[str, ...]]] = {
+    "expedientes.documentos": {
+        "UPDATE": ("estado_verificacion", "detalle_verificacion"),
+    },
+}
 
 _NEGATIVE_CHECKS = {
     "ddl_denegado": "CREATE TABLE identidad._permiso_ddl (id integer)",
@@ -57,11 +62,22 @@ _NEGATIVE_CHECKS = {
     "update_auditoria_denegado": "UPDATE auditoria.eventos SET tipo = tipo WHERE false",
     "delete_auditoria_denegado": "DELETE FROM auditoria.eventos WHERE false",
     "truncate_auditoria_denegado": "TRUNCATE TABLE auditoria.eventos",
+    "update_documento_integridad_denegado": (
+        "UPDATE expedientes.documentos SET sha256 = sha256 WHERE false"
+    ),
 }
 _POSITIVE_CHECKS = {
     "lectura_auditoria_permitida": "SELECT 1 FROM auditoria.eventos LIMIT 1",
     "lectura_expedientes_permitida": "SELECT 1 FROM expedientes.expedientes LIMIT 1",
     "lectura_usuarios_permitida": "SELECT 1 FROM identidad.usuarios LIMIT 1",
+    "actualizar_estado_verificacion_permitido": (
+        "UPDATE expedientes.documentos "
+        "SET estado_verificacion = estado_verificacion WHERE false"
+    ),
+    "actualizar_detalle_verificacion_permitido": (
+        "UPDATE expedientes.documentos "
+        "SET detalle_verificacion = detalle_verificacion WHERE false"
+    ),
 }
 
 
@@ -147,6 +163,33 @@ def provision_roles(
                     app,
                 )
             )
+
+        for qualified_name, column_privileges in APP_COLUMN_PRIVILEGES.items():
+            schema, table = qualified_name.split(".", 1)
+            if schema not in (*SCHEMAS_OPERATIVOS, SCHEMA_AUDITORIA):
+                raise ValueError(f"Esquema no permitido: {schema}")
+            for privilege, columns in column_privileges.items():
+                column_sql = sql.SQL(", ").join(
+                    sql.Identifier(column) for column in columns
+                )
+                conn.execute(
+                    sql.SQL("REVOKE {} ({}) ON TABLE {}.{} FROM {}").format(
+                        sql.SQL(privilege),
+                        column_sql,
+                        sql.Identifier(schema),
+                        sql.Identifier(table),
+                        app,
+                    )
+                )
+                conn.execute(
+                    sql.SQL("GRANT {} ({}) ON TABLE {}.{} TO {}").format(
+                        sql.SQL(privilege),
+                        column_sql,
+                        sql.Identifier(schema),
+                        sql.Identifier(table),
+                        app,
+                    )
+                )
 
         # La API solo necesita la secuencia de auditoría para append_event.
         conn.execute(

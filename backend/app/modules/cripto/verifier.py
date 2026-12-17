@@ -7,6 +7,7 @@ import json
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 import httpx
 from cryptography import x509
@@ -196,6 +197,37 @@ def _fetch_ocsp_der(
         return None
 
 
+def _crl_distribution_urls(signer_cert: x509.Certificate) -> tuple[str, ...]:
+    try:
+        points = signer_cert.extensions.get_extension_for_class(
+            x509.CRLDistributionPoints
+        ).value
+    except x509.ExtensionNotFound:
+        return ()
+    urls: list[str] = []
+    for point in points:
+        if point.full_name is None:
+            continue
+        for name in point.full_name:
+            if not isinstance(name, x509.UniformResourceIdentifier):
+                continue
+            parsed = urlsplit(name.value)
+            if parsed.scheme in ("http", "https") and parsed.hostname:
+                urls.append(name.value)
+    return tuple(dict.fromkeys(urls))
+
+
+def _fetch_crl_der(crl_url: str) -> bytes | None:
+    try:
+        with httpx.Client(timeout=3.0, follow_redirects=False) as client:
+            resp = client.get(crl_url)
+        if resp.status_code != 200 or len(resp.content) > 1_000_000:
+            return None
+        return resp.content
+    except Exception:
+        return None
+
+
 def _check_ocsp(
     ocsp_der: bytes,
     signer_cert: x509.Certificate,
@@ -294,6 +326,7 @@ def verify_document_signature(
     profile: CryptoProfile,
     expected_role_scope: Literal["UREG", "SENESCYT_MINEDEC"],
     is_historical: bool = False,
+    refresh_revocation: bool = False,
     now: datetime | None = None,
 ) -> VerificationResult:
     current = now or datetime.now(timezone.utc)
@@ -450,7 +483,7 @@ def verify_document_signature(
 
     if policy.check_ocsp:
         ocsp_der: bytes | None = None
-        if bundle.ocsp_response_b64:
+        if bundle.ocsp_response_b64 and not (refresh_revocation and bundle.ocsp_url):
             try:
                 ocsp_der = base64.b64decode(bundle.ocsp_response_b64, validate=True)
             except Exception:
@@ -473,12 +506,22 @@ def verify_document_signature(
             if ocsp_status == "GOOD":
                 revocation_confirmed = True
 
-    if not revocation_confirmed and policy.check_crl and bundle.crl_b64:
-        try:
-            crl_der = base64.b64decode(bundle.crl_b64, validate=True)
-        except Exception:
-            revocation_notes.append("CRL base64 inválida")
-        else:
+    if not revocation_confirmed and policy.check_crl:
+        crl_der: bytes | None = None
+        distribution_urls = _crl_distribution_urls(signer_cert) if refresh_revocation else ()
+        if distribution_urls:
+            for crl_url in distribution_urls[:4]:
+                crl_der = _fetch_crl_der(crl_url)
+                if crl_der is not None:
+                    break
+            if crl_der is None:
+                revocation_notes.append("No se pudo obtener una CRL actualizada")
+        elif bundle.crl_b64:
+            try:
+                crl_der = base64.b64decode(bundle.crl_b64, validate=True)
+            except Exception:
+                revocation_notes.append("CRL base64 inválida")
+        if crl_der is not None:
             crl_status, crl_msg = _check_crl(
                 crl_der, signer_cert, issuer_cert, current, policy.crl_max_age_seconds
             )

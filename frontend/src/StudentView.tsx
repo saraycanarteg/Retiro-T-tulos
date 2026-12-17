@@ -1,7 +1,8 @@
-import { Activity, ArrowRight, CalendarDays, Check, Clock3, FileCheck2, FileText, GraduationCap, Plus } from 'lucide-react';
+import { useId, useState } from 'react';
+import { Activity, ArrowRight, CalendarDays, CalendarX, Check, Clock3, FileCheck2, FileText, Plus } from 'lucide-react';
 import type { Call } from './api';
-import { canBook, type CaseData, guideFor, prettyDate, progressOf, type Provisional, type Slot, stateName, steps } from './domain';
-import { type Act, AppointmentCard, BookingForm, Metric, WithdrawalInfo } from './shared';
+import { canBook, type CaseData, detainedStageNames, guideFor, prettyDate, progressOf, type Slot, stateName, steps } from './domain';
+import { type Act, AppointmentCard, BookingForm, Metric, ReasonForm, WithdrawalInfo } from './shared';
 
 type Props = { page: string; cases: CaseData[]; caseData: CaseData | null; slots: Slot[]; busy: boolean; act: Act; call: Call; selectCase: (id: string) => void; setPage: (page: string) => void; openRequest: () => void; openProvisional: () => void };
 
@@ -9,10 +10,11 @@ export function StudentView({ page, cases, caseData, slots, busy, act, call, sel
   if (!caseData) return <section className="card summary-card"><div className="empty-state"><div className="empty-icon"><FileText size={23}/></div><strong>Aún no tienes solicitudes registradas</strong><p>Crea una nueva solicitud para iniciar tu trámite de emisión y retiro de título.</p><button className="button button-primary" onClick={openRequest}><Plus size={16}/> Nueva solicitud</button></div></section>;
 
   const guide = guideFor(caseData.state);
-  const progress = progressOf(caseData.state);
+  const progress = progressOf(caseData.state, caseData.detained_stage);
   const bookable = canBook(caseData.state);
   const selector = cases.length > 1 && <div className="case-picker"><label className="field-label" htmlFor="case-picker">Solicitud</label><select id="case-picker" className="form-control" value={caseData.id} onChange={e => selectCase(e.target.value)}>{cases.map(c => <option key={c.id} value={c.id}>{c.career} · {stateName(c.state)}</option>)}</select></div>;
-  const resubmit = () => act(async () => { await call(`/cases/${caseData.id}/resubmit`, {}); return caseData.id; }, 'Tu solicitud fue reenviada a revisión.');
+  const resubmit = (note: string) => act(async () => { await call(`/cases/${caseData.id}/resubmit`, note ? { note } : {}); return caseData.id; }, 'Tu solicitud fue reenviada a revisión.');
+  const cancelAppointment = (reason: string) => act(async () => { await call(`/cases/${caseData.id}/appointment/cancel`, { reason }); return caseData.id; }, 'Tu turno fue cancelado. Puedes elegir otro cuando lo necesites.');
   const book = (slotId: string, reason: string) => {
     const selectedSlot = slots.find(slot => slot.id === slotId);
     const confirmation = selectedSlot
@@ -20,12 +22,12 @@ export function StudentView({ page, cases, caseData, slots, busy, act, call, sel
       : caseData.appointment ? 'Tu turno fue cambiado correctamente.' : 'Tu turno quedó agendado correctamente.';
     return act(async () => { await call(`/cases/${caseData.id}/appointment`, { slot_id: slotId, reason }); return caseData.id; }, confirmation);
   };
-  const impediment = caseData.state === 'DETENIDO' && <div className="alert error-alert impediment"><Activity size={18}/><div><strong>Motivo del impedimento</strong><p>{caseData.reason || 'Contacta a la UAR para conocer el detalle.'}</p></div><button className="button button-primary" disabled={busy} onClick={() => void resubmit()}>Ya lo corregí, reenviar</button></div>;
+  const impediment = caseData.state === 'DETENIDO' && <Impediment key={caseData.id} data={caseData} busy={busy} onResubmit={note => void resubmit(note)}/>;
   const provisional = caseData.state === 'EN_LEGALIZACION' && <section className="card provisional-banner"><span className="provisional-icon"><FileCheck2 size={19}/></span><div><strong>Copia provisional disponible</strong><p>Consulta el documento informativo mientras se completa la legalización.</p></div><button className="button button-outline" onClick={openProvisional}>Ver copia provisional <ArrowRight size={15}/></button></section>;
 
   if (page === 'Agendar retiro') return <>{selector}<div className="schedule-grid"><section className="card calendar-card">
     <div className="section-heading"><div><h2>{caseData.appointment ? 'Tu turno' : 'Turnos disponibles'}</h2><p>{caseData.career}</p></div></div>
-    {bookable ? <><AppointmentCard data={caseData}/>{caseData.appointment && <h3 className="subheading">Reagendar</h3>}<BookingForm key={caseData.appointment ?? 'nuevo'} slots={slots} current={Boolean(caseData.appointment)} busy={busy} onSubmit={(slotId, reason) => void book(slotId, reason)}/></>
+    {bookable ? <><AppointmentCard data={caseData}/>{caseData.appointment && <CancelAppointment key={caseData.appointment} busy={busy} onCancel={reason => void cancelAppointment(reason)}/>}{caseData.appointment && <h3 className="subheading">Reagendar</h3>}<BookingForm key={caseData.appointment ?? 'nuevo'} slots={slots} current={Boolean(caseData.appointment)} busy={busy} onSubmit={(slotId, reason) => void book(slotId, reason)}/></>
       : <div className="empty-state"><div className="empty-icon"><CalendarDays size={23}/></div><strong>{caseData.state === 'ENTREGADO' || caseData.state === 'PENDIENTE_CONSTANCIA_ENTREGA' ? 'Este título ya fue retirado' : 'Todavía no puedes agendar'}</strong><p>{guide.message}</p></div>}
   </section><WithdrawalInfo/></div></>;
 
@@ -46,16 +48,26 @@ export function StudentView({ page, cases, caseData, slots, busy, act, call, sel
   </>;
 }
 
-function CaseSummary({ data }: { data: CaseData }) {
-  return <section className="card summary-card"><div className="section-heading"><div><h2>Resumen de tu solicitud</h2><p>Información principal de tu expediente.</p></div><span className="case-id">{data.id}</span></div><div className="summary-fields"><div><span>Carrera</span><strong>{data.career}</strong></div><div><span>Estado actual</span><strong><span className="inline-status"/>{stateName(data.state)}</strong></div><div><span>Última actualización</span><strong>{prettyDate(data.updated_at ?? data.created_at)}</strong></div></div></section>;
+function Impediment({ data, busy, onResubmit }: { data: CaseData; busy: boolean; onResubmit: (note: string) => void }) {
+  const id = useId();
+  const [note, setNote] = useState('');
+  const stage = data.detained_stage ? detainedStageNames[data.detained_stage] : null;
+  return <div className="alert error-alert impediment"><Activity size={18}/><div>
+    <strong>Motivo del impedimento{stage && ` · ${stage}`}</strong><p>{data.reason || 'Contacta a la UAR para conocer el detalle.'}</p>
+    <label className="field-label spaced" htmlFor={id}>Nota para la revisión <small>(opcional)</small></label>
+    <textarea id={id} className="form-control" rows={2} maxLength={500} value={note} onChange={e => setNote(e.target.value)} placeholder="Cuéntale a la revisión qué corregiste"/>
+  </div><button className="button button-primary" disabled={busy} onClick={() => onResubmit(note.trim())}>Ya lo corregí, reenviar</button></div>;
 }
 
-/** La marca se repite sobre el documento y en cada hoja impresa (R-10). */
-export function ProvisionalCopy({ data, onClose }: { data: Provisional | null; onClose: () => void }) {
-  if (!data) return <p className="field-hint" role="status">Consultando la copia provisional…</p>;
-  return <>
-    <div className="provisional-paper"><div className="provisional-marks" aria-hidden="true">{Array.from({ length: 6 }, (_, i) => <span key={i}>{data.watermark}</span>)}</div><div className="provisional-stamp">{data.watermark}</div><GraduationCap size={28}/><strong>Documento provisional</strong><span>Copia informativa del título</span><b>{data.career}</b><small>Consultada: {prettyDate(data.issued_at)} · No válido para trámites oficiales</small></div>
-    <p className="field-hint">Dejará de estar disponible cuando se reciba la versión legalizada.</p>
-    <div className="modal-actions"><button className="button button-outline" onClick={() => window.print()}>Imprimir con marca</button><button className="button button-primary" onClick={onClose}>Entendido</button></div>
-  </>;
+function CancelAppointment({ busy, onCancel }: { busy: boolean; onCancel: (reason: string) => void }) {
+  const [open, setOpen] = useState(false);
+  if (!open) return <button type="button" className="text-button" onClick={() => setOpen(true)}><CalendarX size={14}/> Cancelar mi turno</button>;
+  return <ReasonForm label="Motivo de la cancelación" submitLabel="Cancelar turno" placeholder="Ej. no podré asistir ese día" busy={busy} onCancel={() => setOpen(false)} onSubmit={onCancel}/>;
+}
+
+function CaseSummary({ data }: { data: CaseData }) {
+  return <section className="card summary-card"><div className="section-heading"><div><h2>Resumen de tu solicitud</h2><p>Información principal de tu expediente.</p></div><span className="case-id">{data.id}</span></div><div className="summary-fields"><div><span>Carrera</span><strong>{data.career}</strong></div><div><span>Estado actual</span><strong><span className="inline-status"/>{stateName(data.state)}</strong></div><div><span>Última actualización</span><strong>{prettyDate(data.updated_at ?? data.created_at)}</strong></div>
+    {data.legalized_at && <div><span>Título legalizado</span><strong>{prettyDate(data.legalized_at)}</strong></div>}
+    {data.delivered_at && <div><span>Título entregado</span><strong>{prettyDate(data.delivered_at)}{data.recipient === 'familiar' ? ' · a un familiar' : ''}</strong></div>}
+  </div></section>;
 }

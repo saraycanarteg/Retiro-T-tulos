@@ -543,6 +543,62 @@ def test_detenido_se_reingresa_y_conserva_historial(db_engine, pg_client):
         ).scalar_one() == 4
 
 
+def test_solicitud_exige_catalogo_ces_vigente_y_bloquea_duplicados(
+    db_engine, pg_client
+):
+    client = pg_client
+    _users(db_engine)
+    _, est = _login(client, "est1")
+    career = "Carrera CES vigente"
+    unapproved_career = "Carrera CES no vigente"
+    unknown = client.post(
+        "/cases", json={"career": "Carrera no registrada"}, headers=est
+    )
+    assert unknown.status_code == 422
+
+    with db_engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO expedientes.carreras (nombre, ces_estado) "
+                "VALUES (:valid, 'vigente'), (:invalid, 'no_vigente')"
+            ),
+            {"valid": career, "invalid": unapproved_career},
+        )
+
+    created = client.post("/cases", json={"career": career}, headers=est)
+    assert created.status_code == 201, created.text
+    case_id = created.json()["id"]
+    duplicate = client.post("/cases", json={"career": career}, headers=est)
+    assert duplicate.status_code == 409
+
+    with db_engine.begin() as conn:
+        conn.execute(
+            text(
+                "UPDATE expedientes.expedientes SET estado = 'DETENIDO' "
+                "WHERE id = CAST(:id AS uuid)"
+            ),
+            {"id": case_id},
+        )
+    still_active = client.post("/cases", json={"career": career}, headers=est)
+    assert still_active.status_code == 409
+
+    with db_engine.begin() as conn:
+        conn.execute(
+            text(
+                "UPDATE expedientes.expedientes SET estado = 'ENTREGADO' "
+                "WHERE id = CAST(:id AS uuid)"
+            ),
+            {"id": case_id},
+        )
+    after_delivery = client.post("/cases", json={"career": career}, headers=est)
+    assert after_delivery.status_code == 201, after_delivery.text
+
+    rejected = client.post(
+        "/cases", json={"career": unapproved_career}, headers=est
+    )
+    assert rejected.status_code == 422
+
+
 def test_sedes_calendario_versionado_y_auditoria(db_engine, pg_client):
     client = pg_client
     _users(db_engine)
@@ -883,13 +939,20 @@ def test_list_cases_enforces_role_isolation_in_postgres(db_engine, pg_client):
     _, uar = _login(client, "list_uar")
     _, sen = _login(client, "list_sen")
 
-    c1 = client.post("/cases", json={"career": "Ingeniería en Software"}, headers=est1).json()["id"]
-    c2 = client.post("/cases", json={"career": "Ingeniería Civil"}, headers=est2).json()["id"]
+    with db_engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO expedientes.carreras (nombre) "
+                "VALUES ('Ingeniería en Software'), ('Ingeniería Civil')"
+            )
+        )
     assert client.put(
         "/careers/Ingenier%C3%ADa%20en%20Software/director",
         json={"director_id": dir1_id},
         headers=uar,
     ).status_code == 200
+    c1 = client.post("/cases", json={"career": "Ingeniería en Software"}, headers=est1).json()["id"]
+    c2 = client.post("/cases", json={"career": "Ingeniería Civil"}, headers=est2).json()["id"]
 
     r_est1 = client.get("/cases", headers=est1)
     assert r_est1.status_code == 200
@@ -933,6 +996,13 @@ def test_csrf_double_submit_required_for_cookie_mutations(db_engine, pg_client):
         ).status_code
         == 403
     )
+    with db_engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO expedientes.carreras (nombre, ces_estado) "
+                "VALUES ('Software', 'vigente')"
+            )
+        )
     assert (
         client.post(
             "/cases",
@@ -987,19 +1057,24 @@ def test_provisional_copy_and_audit_verify_in_postgres(db_engine, pg_client):
     _, uar = _login(client, "prov_uar")
     _, sen = _login(client, "prov_sen")
 
-    cid = client.post("/cases", json={"career": "Ingeniería Electrónica"}, headers=est).json()["id"]
-    prov = client.get(f"/cases/{cid}/provisional-copy", headers=est)
-    assert prov.status_code == 200
-    assert "no-store" in prov.headers.get("cache-control", "")
-    assert prov.json()["valid_for_official_use"] is False
-
     assert client.put(
         "/careers/Ingenier%C3%ADa%20Electr%C3%B3nica/director",
         json={"director_id": dir_id},
         headers=uar,
     ).status_code == 200
+    cid = client.post("/cases", json={"career": "Ingeniería Electrónica"}, headers=est).json()["id"]
+    prov = client.get(f"/cases/{cid}/provisional-copy", headers=est)
+    assert prov.status_code == 409
+
     assert client.post(f"/cases/{cid}/review/curricular", json={"approved": True}, headers=director).status_code == 200
+    assert client.get(f"/cases/{cid}/provisional-copy", headers=est).status_code == 409
     assert client.post(f"/cases/{cid}/review/uar", json={"approved": True}, headers=uar).status_code == 200
+    prov = client.get(f"/cases/{cid}/provisional-copy", headers=est)
+    assert prov.status_code == 200
+    assert prov.headers["content-type"] == "application/pdf"
+    assert "no-store" in prov.headers.get("cache-control", "")
+    assert prov.content.startswith(b"%PDF-1.4")
+    assert b"COPIA PROVISIONAL - NO OFICIAL - SIN LEGALIZACION" in prov.content
     payload = "resolucion oficial pg"
     assert client.post(
         f"/cases/{cid}/documents",

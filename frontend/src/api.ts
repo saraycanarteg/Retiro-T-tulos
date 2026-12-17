@@ -3,11 +3,11 @@ import type { Role } from './domain';
 export const API = '/api';
 const ID = '[A-Za-z0-9_-]+';
 const API_ROUTES = [
-  '/(?:slots|sites|health|auth/me|audit/verify|crypto/(?:profiles|verify))',
+  '/(?:slots|sites|directors|health|auth/me|audit/verify|crypto/(?:profiles|verify))',
   `/calendar/(?:closures|versions(?:/${ID}/publish)?)`,
   `/crypto-profiles(?:/${ID}/(?:activate|revoke))?`,
-  `/cases(?:/${ID}(?:/(?:appointment|review/(?:curricular|uar)|resubmit|confirm|deliver|delivery-certificate|provisional-copy|documents(?:/${ID}/(?:verify|download))?))?)?`,
-  "/careers/[A-Za-z0-9_.!~*'()%-]+/director",
+  `/cases(?:/${ID}(?:/(?:appointment(?:/cancel)?|review/(?:curricular|uar)|resubmit|confirm|deliver|delivery-certificate|provisional-copy|documents(?:/${ID}/(?:verify|reverify|download))?))?)?`,
+  "/careers(?:/[A-Za-z0-9_.!~*'()%-]+(?:/director)?)?",
 ];
 const API_ROUTE_PATTERN = new RegExp(`^(?:${API_ROUTES.join('|')})$`);
 
@@ -15,6 +15,8 @@ export class ApiError extends Error {
   constructor(message: string, readonly status: number) { super(message); }
 }
 export type Call = <T>(path: string, body?: unknown, method?: 'POST' | 'PUT') => Promise<T>;
+/** Los listados se tratan como vacíos si la API (o un modo demo) no devuelve una lista. */
+export const asList = <T>(value: unknown): T[] => Array.isArray(value) ? value as T[] : [];
 
 // FastAPI devuelve `detail` como texto (reglas de negocio) o como lista (validación 422).
 export function errorDetail(body: unknown, status: number): string {
@@ -56,6 +58,16 @@ export async function downloadDocument(caseId: string, documentId: string, name:
   const link = document.createElement('a');
   link.href = url;
   link.download = name || 'documento';
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export async function downloadProvisionalCopy(caseId: string, user: string, role: Role): Promise<void> {
+  const response = await apiResponse(`/cases/${caseId}/provisional-copy`, user, role);
+  const url = URL.createObjectURL(await response.blob());
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `copia-provisional-${caseId}.pdf`;
   link.click();
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
