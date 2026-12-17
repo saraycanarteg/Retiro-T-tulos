@@ -130,7 +130,10 @@ export default function App() {
       setNotice(success);
       return true;
     } catch (e) {
-      setError(errorMessage(e));
+      const message = e instanceof ApiError && e.status === 409 && /cupo.*reservado|turno.*reservado/i.test(e.message)
+        ? 'Ese horario acaba de ocuparse. Elige otro turno disponible.'
+        : errorMessage(e);
+      setError(message);
       // Un 409 indica que otra persona cambió el expediente o tomó el turno: se relee el estado.
       if (e instanceof ApiError && e.status === 409) await Promise.all([refresh(), loadSlots()]);
       return false;

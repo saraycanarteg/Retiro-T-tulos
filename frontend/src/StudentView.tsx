@@ -15,7 +15,13 @@ export function StudentView({ page, cases, caseData, slots, busy, act, call, sel
   const selector = cases.length > 1 && <div className="case-picker"><label className="field-label" htmlFor="case-picker">Solicitud</label><select id="case-picker" className="form-control" value={caseData.id} onChange={e => selectCase(e.target.value)}>{cases.map(c => <option key={c.id} value={c.id}>{c.career} · {stateName(c.state)}</option>)}</select></div>;
   const resubmit = (note: string) => act(async () => { await call(`/cases/${caseData.id}/resubmit`, note ? { note } : {}); return caseData.id; }, 'Tu solicitud fue reenviada a revisión.');
   const cancelAppointment = (reason: string) => act(async () => { await call(`/cases/${caseData.id}/appointment/cancel`, { reason }); return caseData.id; }, 'Tu turno fue cancelado. Puedes elegir otro cuando lo necesites.');
-  const book = (slotId: string, reason: string) => act(async () => { await call(`/cases/${caseData.id}/appointment`, { slot_id: slotId, reason }); return caseData.id; }, caseData.appointment ? 'Tu turno fue reagendado.' : 'Tu turno quedó agendado.');
+  const book = (slotId: string, reason: string) => {
+    const selectedSlot = slots.find(slot => slot.id === slotId);
+    const confirmation = selectedSlot
+      ? `Tu turno quedó ${caseData.appointment ? 'cambiado' : 'agendado'} para el ${prettyDate(selectedSlot.starts_at)} en ${selectedSlot.site}.`
+      : caseData.appointment ? 'Tu turno fue cambiado correctamente.' : 'Tu turno quedó agendado correctamente.';
+    return act(async () => { await call(`/cases/${caseData.id}/appointment`, { slot_id: slotId, reason }); return caseData.id; }, confirmation);
+  };
   const impediment = caseData.state === 'DETENIDO' && <Impediment key={caseData.id} data={caseData} busy={busy} onResubmit={note => void resubmit(note)}/>;
   const provisional = caseData.state === 'EN_LEGALIZACION' && <section className="card provisional-banner"><span className="provisional-icon"><FileCheck2 size={19}/></span><div><strong>Copia provisional disponible</strong><p>Consulta el documento informativo mientras se completa la legalización.</p></div><button className="button button-outline" onClick={openProvisional}>Ver copia provisional <ArrowRight size={15}/></button></section>;
 
@@ -34,10 +40,10 @@ export function StudentView({ page, cases, caseData, slots, busy, act, call, sel
   const action = caseData.state === 'LISTO_PARA_RETIRO' ? { label: 'Agendar un turno', page: 'Agendar retiro' } : caseData.state === 'TURNO_AGENDADO' ? { label: 'Ver mi turno', page: 'Agendar retiro' } : { label: 'Ver mi solicitud', page: 'Mi solicitud' };
   return <>{selector}{impediment}
     <div className="metric-grid"><Metric icon={<FileText size={19}/>} label="Estado de solicitud" value={stateName(caseData.state)} tone="blue"/><Metric icon={<CalendarDays size={19}/>} label="Fecha de solicitud" value={prettyDate(caseData.created_at)} tone="green"/><Metric icon={<Clock3 size={19}/>} label="Siguiente paso" value={guide.next} tone="yellow"/></div>
-    <div className="dashboard-grid"><section className="card progress-card"><div className="section-heading"><div><div className="card-kicker">TU TRÁMITE</div><h2>Avance de solicitud</h2></div><button className="text-button" onClick={() => setPage('Mi solicitud')}>Ver detalles <ArrowRight size={15}/></button></div>
+    <section className="card next-step-banner" aria-labelledby="next-step-title"><div className="next-step-icon"><CalendarDays size={24}/></div><div className="next-step-copy"><div className="card-kicker">LO QUE SIGUE EN TU TRÁMITE</div><h2 id="next-step-title">{guide.next}</h2><p>{guide.message}</p>{caseData.appointment && <AppointmentCard data={caseData}/>}</div><button className="button button-primary" onClick={() => setPage(action.page)}>{action.label} <ArrowRight size={16}/></button></section>
+    <div className="dashboard-grid student-dashboard"><section className="card progress-card"><div className="section-heading"><div><div className="card-kicker">TU TRÁMITE</div><h2>Avance de solicitud</h2></div><button className="text-button" onClick={() => setPage('Mi solicitud')}>Ver detalles <ArrowRight size={15}/></button></div>
       <div className="progress-line" role="img" aria-label={`${Math.min(progress, steps.length)} de ${steps.length} etapas completadas`}>{steps.map((s, i) => <div className={`progress-step ${i < progress ? 'done' : i === progress ? 'current' : ''}`} key={s}><div className="step-dot">{i < progress ? <Check size={14}/> : i + 1}</div><span>{s}</span></div>)}</div>
-      <div className="status-note"><span className="status-dot"/><div><strong>{stateName(caseData.state)}</strong><p>{guide.message}</p></div></div></section>
-      <section className="card next-card"><div className="card-kicker">SIGUIENTE PASO</div><div className="next-icon"><CalendarDays size={23}/></div><h2>{guide.next}</h2>{caseData.appointment ? <AppointmentCard data={caseData}/> : <p>{guide.message}</p>}<button className="button button-primary full-width" onClick={() => setPage(action.page)}>{action.label} <ArrowRight size={16}/></button></section></div>
+      <div className="status-note"><span className="status-dot"/><div><strong>{stateName(caseData.state)}</strong><p>{guide.message}</p></div></div></section></div>
     <CaseSummary data={caseData}/>{provisional}
   </>;
 }
