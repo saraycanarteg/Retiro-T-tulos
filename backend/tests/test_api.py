@@ -30,7 +30,11 @@ def ready(client):
     assert client.post(url + "/review/uar", json={"approved": True}, headers=uar).status_code == 200
     content = "resolucion ficticia"
     digest = sha256(content.encode()).hexdigest()
-    assert client.post(url + "/documents", json={"kind": "resolucion", "content": content, "expected_hash": digest}, headers=external).status_code == 201
+    response = client.post(url + "/documents", json={"kind": "resolucion", "content": content, "expected_hash": digest}, headers=external)
+    assert response.status_code == 201
+    assert response.json()["document"]["has_cryptographic_signature"] is False
+    document = client.get(url, headers=uar).json()["documents"][0]
+    assert document["has_cryptographic_signature"] is False
     assert client.post(url + "/confirm", headers=uar).status_code == 200
     return url
 

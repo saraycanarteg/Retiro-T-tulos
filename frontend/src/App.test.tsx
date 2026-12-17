@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import App from './App';
@@ -50,6 +50,170 @@ test('solicitud: el estudiante elige carrera y se envía a la API', async () => 
   await user.click(await button(/Enviar solicitud/));
   await waitFor(() => expect(posts()).toEqual([{ method: 'POST', path: '/cases', body: { career: 'Ingeniería Civil' } }]));
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+});
+
+async function startResolution(file: File) {
+  const user = open('senescyt', baseCase('EN_LEGALIZACION'));
+  await user.type(screen.getByLabelText('ID de la petición'), 'c1');
+  const input = screen.getByLabelText('Resolución en PDF') as HTMLInputElement;
+  await user.upload(input, file);
+  expect(input.files?.[0]).toBe(file);
+  if (!input.form) throw new Error('El PDF debe pertenecer al formulario de resolución.');
+  // El FileList simulado no actualiza la validación nativa de archivos de jsdom.
+  fireEvent.submit(input.form);
+}
+
+function mockPdfDigest() {
+  vi.stubGlobal('crypto', { subtle: { digest: vi.fn().mockResolvedValue(new Uint8Array(32).fill(171).buffer) } });
+}
+
+const demoPdf = () => new File(['%PDF-1.7\nResolución de prueba'], 'resolucion.pdf', { type: 'application/pdf' });
+
+test('SENESCYT: un PDF inválido se rechaza antes de llamar al servidor', async () => {
+  await startResolution(new File(['archivo inválido'], 'resolucion.pdf', { type: 'application/pdf' }));
+  expect((await screen.findByRole('alert')).textContent).toContain('El archivo no es un PDF válido.');
+  expect(sent).toEqual([]);
+});
+
+test('SENESCYT: envía la resolución al expediente y muestra el comprobante del servidor', async () => {
+  mockPdfDigest();
+  overrides['POST /cases/c1/documents'] = () => [201, {
+    document: { id: 'doc1', verification_status: 'VALIDA' },
+    state: 'PENDIENTE_CONFIRMACION_DEMO', demo: true,
+  }];
+  await startResolution(demoPdf());
+  expect(await screen.findByText('Resolución registrada para c1')).toBeTruthy();
+  expect(screen.getByText(/doc1 · Pendiente de confirmación/)).toBeTruthy();
+  expect(posts()).toEqual([{
+    method: 'POST', path: '/cases/c1/documents', body: {
+      kind: 'resolucion', media_type: 'application/pdf', file_name: 'resolucion.pdf',
+      content_base64: expect.stringMatching(/^JVBERi0/), expected_hash: 'ab'.repeat(32),
+    },
+  }]);
+});
+
+test('SENESCYT: muestra el rechazo del servidor y conserva la petición para reintentar', async () => {
+  mockPdfDigest();
+  overrides['POST /cases/c1/documents'] = () => [409, { detail: 'El expediente no está en legalización.' }];
+  await startResolution(demoPdf());
+  expect((await screen.findByRole('alert')).textContent).toContain('El expediente no está en legalización.');
+  expect((screen.getByLabelText('ID de la petición') as HTMLInputElement).value).toBe('c1');
+  expect(screen.queryByText(/Resolución registrada para/)).toBeNull();
+});
+
+test('SENESCYT: abre el campo de firma cuando el servidor lo exige', async () => {
+  mockPdfDigest();
+  overrides['POST /cases/c1/documents'] = () => [422, { detail: 'La resolución requiere firma criptográfica verificable bajo el perfil activo' }];
+  await startResolution(demoPdf());
+  expect((await screen.findByRole('alert')).textContent).toContain('El servidor exige el archivo de firma.');
+  const input = screen.getByLabelText('Archivo generado al firmar') as HTMLInputElement;
+  expect(input.required).toBe(true);
+  expect(input.closest('details')?.open).toBe(true);
+});
+
+test('UAR: ofrece descarga sin firma y reverificación solo con firma registrada', async () => {
+  const user = open('uar', baseCase('PENDIENTE_CONFIRMACION_DEMO', { documents: [
+    { id: 'demo', kind: 'resolucion', verification_status: 'VALIDA', has_cryptographic_signature: false },
+    { id: 'signed', kind: 'acta', verification_status: 'PENDIENTE_REVOCACION', has_cryptographic_signature: true },
+    { id: 'old', kind: 'certificado', verification_status: 'VALIDA' },
+  ] }));
+  overrides['GET /cases/c1/documents/signed/verify'] = () => [200, {
+    verification: { status: 'VALIDA', reason: 'Firma y certificado válidos' },
+  }];
+  await user.click(await button(/Ver expediente/));
+  expect(await button('Descargar resolución')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Verificar resolución' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Verificar certificado' })).toBeNull();
+  await user.click(await button('Verificar acta'));
+  expect(await screen.findByText('VALIDA · Firma y certificado válidos')).toBeTruthy();
+  expect(sent.filter(item => item.path.includes('/verify')).map(item => item.path)).toEqual(['/cases/c1/documents/signed/verify']);
+});
+
+test('administración UAR: registra sede y cierre, crea y publica un calendario con feriado cantonal', async () => {
+  const user = open('uar', baseCase('CURRICULO_APROBADO'));
+  const version = { id: 'cal1', anio: 2027, version: 3, estado: 'borrador' };
+  overrides['POST /sites'] = () => [200, { id: 'site1', nombre: 'Sangolquí' }];
+  overrides['POST /calendar/closures'] = () => [201, { ok: true }];
+  overrides['POST /calendar/versions'] = () => [201, version];
+  overrides['POST /calendar/versions/cal1/publish'] = () => [200, { ...version, estado: 'vigente' }];
+  await user.click(await button('Calendario y sedes'));
+  await user.type(screen.getByLabelText('Nombre de la sede', { exact: true, selector: 'input[name="nombre"]' }), 'Sangolquí');
+  await user.click(await button('Guardar sede'));
+  await screen.findByText('Sede guardada. ID: site1');
+  await user.type(screen.getByLabelText('Nombre de la sede', { exact: true, selector: 'input[name="site"]' }), 'Sangolquí');
+  await user.type(screen.getByLabelText('Día del cierre'), '2027-06-21');
+  await user.type(screen.getByLabelText('Motivo', { exact: true }), 'Mantenimiento');
+  await user.click(await button('Registrar cierre'));
+  await screen.findByText('Cierre registrado.');
+  const year = screen.getByLabelText('Año', { exact: true });
+  await user.clear(year);
+  await user.type(year, '2027');
+  await user.type(screen.getByLabelText('Fuente del calendario'), 'Calendario de pruebas');
+  await user.click(await button('Agregar feriado'));
+  const holiday = within(screen.getByRole('group', { name: 'Feriado 1' }));
+  await user.type(holiday.getByLabelText('Fecha'), '2027-07-14');
+  await user.selectOptions(holiday.getByLabelText('Tipo de feriado'), 'canton');
+  await user.type(holiday.getByLabelText('Provincia'), 'Pichincha');
+  await user.type(holiday.getByLabelText('Cantón'), 'Rumiñahui');
+  await user.type(holiday.getByLabelText('Motivo'), 'Fundación');
+  await user.click(await button('Crear borrador'));
+  await screen.findByText(/Borrador creado/);
+  expect((screen.getByLabelText('ID de la versión') as HTMLInputElement).value).toBe('cal1');
+  await user.click(screen.getByLabelText(/Confirmo la publicación/));
+  await user.click(await button('Publicar versión'));
+  await screen.findByText('Versión 3 del año 2027 publicada.');
+  expect(posts()).toEqual([
+    { method: 'POST', path: '/sites', body: expect.objectContaining({ nombre: 'Sangolquí', hora_apertura: '07:00', hora_cierre: '16:00' }) },
+    { method: 'POST', path: '/calendar/closures', body: { site: 'Sangolquí', day: '2027-06-21', reason: 'Mantenimiento', fuente: 'manual' } },
+    { method: 'POST', path: '/calendar/versions', body: { anio: 2027, fuente: 'Calendario de pruebas', feriados: [
+      { fecha: '2027-07-14', tipo: 'local', ambito: 'canton', motivo: 'Fundación', provincia: 'Pichincha', canton: 'Rumiñahui', sede_id: null },
+    ] } },
+    { method: 'POST', path: '/calendar/versions/cal1/publish', body: {} },
+  ]);
+});
+
+test('administración UAR: crea un perfil desde campos y permite activarlo y revocarlo', async () => {
+  let status = 'draft';
+  const user = open('uar', baseCase('CURRICULO_APROBADO'));
+  overrides['GET /crypto-profiles'] = () => [200, [{ profile_id: 'perfil-demo', version: '1.0.0', status }]];
+  overrides['POST /crypto-profiles'] = () => [201, {}];
+  overrides['POST /crypto-profiles/perfil-demo/activate'] = () => { status = 'active'; return [200, {}]; };
+  overrides['POST /crypto-profiles/perfil-demo/revoke'] = () => { status = 'revoked'; return [200, {}]; };
+  await user.click(await button('Perfiles y verificación'));
+  await user.type(screen.getByLabelText('Identificador del perfil'), 'perfil-demo');
+  await user.type(screen.getByLabelText('Identificador de la autoridad'), 'ca-demo');
+  await user.selectOptions(screen.getByLabelText('Cómo identificar el certificado'), 'hash');
+  await user.type(screen.getByLabelText('Huella SHA-256', { exact: true }), 'ab'.repeat(32));
+  await user.click(await button('Crear perfil'));
+  await screen.findByText('Perfil creado como borrador.');
+  expect(posts()[0]).toEqual({
+    method: 'POST', path: '/crypto-profiles', body: expect.objectContaining({
+      profile_id: 'perfil-demo', version: '1.0.0', status: 'draft', allowed_digests: ['SHA-256'],
+      allowed_signature_schemes: [{ algorithm: 'ECDSA-P256', min_key_bits: 256, pades_level: 'PAdES-B-LT' }],
+      trust_anchors: [{ ca_id: 'ca-demo', role_scope: 'UREG', is_test_ca: true, fingerprint_sha256: 'ab'.repeat(32) }],
+      revocation_policy: expect.objectContaining({ mode: 'fail-closed', check_ocsp: true, check_crl: true }),
+    }),
+  });
+  for (const action of ['activate', 'revoke']) {
+    await user.selectOptions(screen.getByLabelText('Acción para perfil-demo'), action);
+    await user.click(screen.getByLabelText(/Confirmo el cambio de estado/));
+    await user.click(await button('Aplicar cambio'));
+    await screen.findByText(`Versión 1.0.0 · ${action === 'activate' ? 'active' : 'revoked'}`);
+  }
+  expect(posts().slice(1).map(item => item.path)).toEqual([
+    '/crypto-profiles/perfil-demo/activate', '/crypto-profiles/perfil-demo/revoke',
+  ]);
+});
+
+test('administración UAR: muestra el resultado de auditoría y el estado del servicio', async () => {
+  const user = open('uar', baseCase('SOLICITADO'));
+  overrides['GET /audit/verify'] = () => [200, { valid: false, total: 12, broken_seq: 9, reason: 'Cadena alterada' }];
+  overrides['GET /health'] = () => [200, { status: 'ok', mode: 'postgres' }];
+  await user.click(await button('Auditoría'));
+  await user.click(await button('Verificar auditoría'));
+  expect(await screen.findByText(/Eventos: 12 · Evento 9 · Cadena alterada/)).toBeTruthy();
+  await user.click(await button('Consultar estado'));
+  expect(await screen.findByText('Servicio disponible · postgres')).toBeTruthy();
 });
 
 test('impedimento: muestra el motivo y permite reenviar', async () => {

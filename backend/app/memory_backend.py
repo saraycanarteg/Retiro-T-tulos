@@ -115,6 +115,13 @@ class MemoryBackend:
             "duration_minutes": slot["duration_minutes"],
         }
 
+    @staticmethod
+    def _public_document(document: dict[str, Any]) -> dict[str, Any]:
+        return {
+            **{key: value for key, value in document.items() if key != "signature_bundle"},
+            "has_cryptographic_signature": isinstance(document.get("signature_bundle"), dict),
+        }
+
     def _view(self, case: Case, user: Actor) -> dict[str, Any]:
         result: dict[str, Any] = dict(
             id=case.id,
@@ -128,7 +135,7 @@ class MemoryBackend:
             result.update(
                 student=case.student,
                 student_username=case.student,
-                documents=case.documents,
+                documents=[self._public_document(document) for document in case.documents],
                 history=case.history,
                 recipient=case.recipient,
                 delivery_certificate=case.delivery_certificate,
@@ -352,7 +359,7 @@ class MemoryBackend:
                 verification_status=verification_status,
             )
             response: dict[str, Any] = {
-                "document": {k: v for k, v in doc.items() if k != "signature_bundle"},
+                "document": self._public_document(doc),
                 "state": case.state,
                 "demo": is_demo,
             }
