@@ -15,6 +15,7 @@ from fastapi import HTTPException, Request
 
 from .domain import Case, Store, demo_verify, uid
 from .modules.agenda.calendario import FERIADOS_NACIONALES_RESPALDO, feriados_respaldo
+from .modules.agenda.reservas import MENSAJE_TURNO_INICIADO_ESTUDIANTE
 from .modules.almacenamiento.storage import (
     DocumentStorage,
     StorageError,
@@ -151,6 +152,7 @@ class MemoryBackend:
         )
         if user.rol == "estudiante":
             result["recipient"] = case.recipient
+        result.update(_handoff_view(case, user.rol))
         if user.rol == "uar":
             result.update(
                 student=case.student,
@@ -654,6 +656,22 @@ class MemoryBackend:
             "cancelled_appointments": cancelled,
         }
 
+    def preview_closure(self, user: Actor, data: Any) -> dict[str, Any]:
+        self._require(user, "uar")
+        with self.store.lock:
+            known = data.site in self.sites or any(
+                slot["site"] == data.site for slot in self.store.slots.values()
+            )
+            appointments = sum(
+                1
+                for case in self.store.cases.values()
+                if case.state == "TURNO_AGENDADO"
+                and (slot := self.store.slots.get(case.appointment)) is not None
+                and slot["site"] == data.site
+                and slot["starts_at"].astimezone(ECUADOR).date() == data.day
+            )
+        return {"day": data.day, "site": data.site, "known_site": known, "appointments": appointments}
+
     def list_closures(self, user: Actor) -> list[dict[str, Any]]:
         self._require(user, "uar")
         today = datetime.now(ECUADOR).date()
@@ -681,7 +699,10 @@ class MemoryBackend:
                 )
             if not data.no_show and started:
                 raise HTTPException(
-                    409, "El turno ya comenzó; registre la inasistencia en su lugar"
+                    409,
+                    MENSAJE_TURNO_INICIADO_ESTUDIANTE
+                    if user.rol == "estudiante"
+                    else "El turno ya comenzó; registre la inasistencia en su lugar",
                 )
             slot["case_id"] = None
             case.appointment = None
@@ -861,8 +882,10 @@ class MemoryBackend:
 
     def list_directors(self, user: Actor) -> list[dict[str, Any]]:
         self._require(user, "uar")
-        # Sin cuentas reales en memoria: el director comparte su identificador demo.
-        return []
+        # Sin cuentas reales en memoria: la cuenta demo y los directores ya asignados.
+        with self.store.lock:
+            ids = {DEMO_DIRECTOR, *(d for d in self.career_directors.values() if d)}
+        return [{"id": d, "username": d, "display_name": d} for d in sorted(ids)]
 
     def upsert_site(self, user: Actor, data: Any) -> dict[str, Any]:
         self._require(user, "uar")
@@ -892,3 +915,43 @@ class MemoryBackend:
 
     def health(self) -> dict[str, Any]:
         return {"status": "ok", "mode": "demo"}
+
+
+DEMO_DIRECTOR = "director-demo"
+# Etapa de revisión que espera cada estado tras un reingreso.
+_PENDING_REVIEW_STAGE = {"SOLICITADO": "curricular", "CURRICULO_APROBADO": "uar"}
+
+
+def _handoff_view(case: Case, rol: str) -> dict[str, Any]:
+    """Nota de reingreso para quien revisa y motivo del último turno cancelado."""
+    view: dict[str, Any] = {}
+    stage = _PENDING_REVIEW_STAGE.get(case.state)
+    if stage and rol in ("director", "uar"):
+        resubmission = next((e for e in reversed(case.history) if e["action"] == "reingreso"), None)
+        if resubmission is not None and resubmission.get("etapa") == stage:
+            rejection = next(
+                (e for e in reversed(case.history) if e["action"] == stage and not e.get("approved")),
+                None,
+            )
+            view["resubmission"] = {
+                "at": resubmission["at"],
+                "stage": stage,
+                "note": resubmission.get("nota", ""),
+                "previous_reason": rejection.get("reason", "") if rejection else "",
+            }
+    if case.state == "LISTO_PARA_RETIRO" and rol in ("estudiante", "uar"):
+        cancelled = next(
+            (e for e in reversed(case.history) if e["action"] in ("cita_cancelada", "inasistencia")),
+            None,
+        )
+        if cancelled is not None:
+            if cancelled.get("origen") == "cierre":
+                kind = "cierre"
+            elif cancelled["action"] == "inasistencia":
+                kind = "inasistencia"
+            else:
+                kind = "estudiante" if cancelled["actor"] == case.student else "uar"
+            view["last_cancellation"] = {
+                "at": cancelled["at"], "kind": kind, "reason": cancelled.get("motivo", ""),
+            }
+    return view

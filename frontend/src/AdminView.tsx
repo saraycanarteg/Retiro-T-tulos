@@ -129,26 +129,8 @@ export function CalendarAdmin({ call }: Readonly<{ call: Call }>) {
         rows={sites.map(site => [site.nombre, site.hora_apertura && site.hora_cierre ? `${site.hora_apertura.slice(0, 5)}–${site.hora_cierre.slice(0, 5)}` : '—', <span className="case-id" key="id">{site.id}</span>])}/>
     </AdminCard>
     <AdminCard title="Cierres de sede" tour="closure" icon={CalendarX}
-      description="Bloquea un día de atención en una sede.">
-      <ActionForm label="Registrar cierre" run={async fields => {
-        const result = await call<ClosureResult>('/calendar/closures', {
-          day: value(fields, 'day'), site: value(fields, 'site'), reason: value(fields, 'reason'), fuente: value(fields, 'fuente'),
-        });
-        await reloadClosures();
-        const cancelled = result?.cancelled_appointments?.length ?? 0;
-        return cancelled
-          ? `Cierre registrado. Se cancelaron ${cancelled} turno(s) de ese día y se avisó a los estudiantes para que reagenden.`
-          : 'Cierre registrado.';
-      }}>
-        <div className="admin-inline">
-          <Field name="site" label="Nombre de la sede" maxLength={120}/>
-          <label>Día del cierre<input className="form-control" type="date" name="day" required/></label>
-        </div>
-        <div className="admin-inline">
-          <Field name="reason" label="Motivo"/>
-          <Field name="fuente" label="Fuente" initial="manual"/>
-        </div>
-      </ActionForm>
+      description="Bloquea un día de atención en una sede. Antes de confirmar verás cuántos turnos se cancelarán.">
+      <ClosureForm call={call} sites={sites} onSaved={reloadClosures}/>
       <h3 className="subheading">Próximos cierres</h3>
       <Listing error={closuresError} empty="No hay cierres programados." head={['Día', 'Sede', 'Motivo']}
         rows={closures.map(item => [item.day, item.site, item.reason])}/>
@@ -196,27 +178,113 @@ export function CalendarAdmin({ call }: Readonly<{ call: Call }>) {
   </div></div>;
 }
 
+type ClosureDraft = { day: string; site: string; reason: string; fuente: string };
+type ClosurePreview = { known_site: boolean; appointments: number };
+
+/** Un cierre cancela turnos al instante: primero se muestra el impacto y luego se confirma. */
+function ClosureForm({ call, sites, onSaved }: Readonly<{ call: Call; sites: SavedSite[]; onSaved: () => Promise<void> }>) {
+  const [draft, setDraft] = useState<ClosureDraft | null>(null);
+  const [preview, setPreview] = useState<ClosurePreview | null>(null);
+  const [formKey, setFormKey] = useState(0);
+  const [saved, setSaved] = useState('');
+  if (draft && preview) {
+    const back = () => { setDraft(null); setPreview(null); };
+    return <div className="closure-confirm">
+      {preview.known_site
+        ? <p className={`alert ${preview.appointments ? 'error-alert' : 'info-alert'}`} role="status">
+          {preview.appointments
+            ? `Se cancelarán ${preview.appointments} turno(s) reservados en ${draft.site} el ${draft.day}. Los estudiantes verán el motivo en su solicitud y podrán elegir otro turno.`
+            : `No hay turnos reservados en ${draft.site} el ${draft.day}. Solo se bloqueará el día.`}
+        </p>
+        : <p className="alert error-alert" role="alert">No existe una sede llamada «{draft.site}». Revisa el nombre o regístrala primero en Sedes de retiro.</p>}
+      {preview.known_site && <ActionForm label={preview.appointments ? `Confirmar cierre y cancelar ${preview.appointments} turno(s)` : 'Confirmar cierre'} run={async () => {
+        const result = await call<ClosureResult>('/calendar/closures', draft);
+        await onSaved();
+        back();
+        setFormKey(key => key + 1);
+        const cancelled = result?.cancelled_appointments?.length ?? 0;
+        setSaved(cancelled
+          ? `Cierre registrado. Se cancelaron ${cancelled} turno(s); los estudiantes verán el motivo en su solicitud.`
+          : 'Cierre registrado.');
+      }}/>}
+      <button type="button" className="button button-outline" onClick={back}>Volver y corregir</button>
+    </div>;
+  }
+  return <>{saved && <output className="alert success-alert" role="status"><CheckCircle2 size={17}/>{saved}</output>}<ActionForm key={formKey} label="Revisar cierre" run={async fields => {
+    setSaved('');
+    const next = { day: value(fields, 'day'), site: value(fields, 'site'), reason: value(fields, 'reason'), fuente: value(fields, 'fuente') };
+    const result = await call<ClosurePreview>('/calendar/closures/preview', { day: next.day, site: next.site });
+    setDraft(next);
+    setPreview(result);
+  }}>
+    <div className="admin-inline">
+      <label>Sede<input className="form-control" name="site" list="closure-sites" maxLength={120} defaultValue={draft?.site} required/></label>
+      <datalist id="closure-sites">{sites.map(site => <option key={site.id} value={site.nombre}/>)}</datalist>
+      <label>Día del cierre<input className="form-control" type="date" name="day" defaultValue={draft?.day} required/></label>
+    </div>
+    <div className="admin-inline">
+      <Field name="reason" label="Motivo (lo verán los estudiantes)" initial={draft?.reason}/>
+      <Field name="fuente" label="Fuente" initial={draft?.fuente ?? 'manual'}/>
+    </div>
+  </ActionForm></>;
+}
+
+type Director = { id: string; username: string; display_name: string };
+const NEW_CAREER = '';
+
 export function CareerAdmin({ call }: Readonly<{ call: Call }>) {
   const [careers, reload, error] = useListing<Career>(call, '/careers');
+  const [directors] = useListing<Director>(call, '/directors');
+  const [selected, setSelected] = useState(NEW_CAREER);
+  const current = careers.find(item => item.name === selected);
+  const directorName = (item: Career) => directors.find(director => director.id === item.director_id)?.display_name
+    ?? item.director_username ?? item.director_id ?? 'Sin asignar';
   return <div className="admin-workspace"><div className="admin-grid">
     <AdminCard title="Registrar o actualizar carrera" tour="careers" icon={BookOpen} width="narrow"
-      description="Usa el nombre exacto de la carrera. Si ya existe, se actualiza su estado CES.">
-      <ActionForm label="Guardar carrera" run={async fields => {
-        const saved = await call<Career>(`/careers/${encodeURIComponent(value(fields, 'career'))}`, { ces_estado: value(fields, 'ces') }, 'PUT');
+      description="Elige una carrera para cambiar su estado CES, o registra una nueva.">
+      <ActionForm label={current ? 'Guardar cambios' : 'Registrar carrera'} run={async fields => {
+        const name = current ? current.name : value(fields, 'career');
+        const existing = !current && careers.find(item => item.name.localeCompare(name, 'es', { sensitivity: 'base' }) === 0);
+        if (existing) throw new Error(`«${existing.name}» ya está en el catálogo: elígela en la lista para actualizarla.`);
+        const saved = await call<Career>(`/careers/${encodeURIComponent(name)}`, { ces_estado: value(fields, 'ces') }, 'PUT');
         await reload();
+        setSelected(saved.name);
         return `${saved.name}: ${cesNames[saved.ces_estado] ?? saved.ces_estado}.`;
       }}>
-        <Field name="career" label="Nombre de la carrera" maxLength={120}/>
-        <label>Estado CES<select className="form-control" name="ces" defaultValue="vigente">
+        <label>Carrera<select className="form-control" value={selected} onChange={event => setSelected(event.target.value)}>
+          <option value={NEW_CAREER}>Nueva carrera…</option>
+          {careers.map(item => <option key={item.name} value={item.name}>{item.name}</option>)}
+        </select></label>
+        {!current && <Field name="career" label="Nombre de la nueva carrera" maxLength={120}/>}
+        <label>Estado CES<select key={selected} className="form-control" name="ces" defaultValue={current?.ces_estado ?? 'vigente'}>
           {(Object.keys(cesNames) as CesStatus[]).map(status => <option key={status} value={status}>{cesNames[status]}</option>)}
         </select></label>
         <p className="field-hint">Solo las carreras vigentes o no vigentes habilitadas admiten solicitudes de título (RRA ESPE art. 247).</p>
       </ActionForm>
+      {current && <>
+        <h3 className="subheading">Director de {current.name}</h3>
+        <p className="field-hint">Actual: {directorName(current)}. El director revisa la malla de todas las solicitudes de la carrera.</p>
+        <ActionForm key={`director-${current.name}`} label={current.director_id ? 'Cambiar director' : 'Asignar director'} secondary run={async fields => {
+          const directorId = value(fields, 'director');
+          await call(`/careers/${encodeURIComponent(current.name)}/director`, { director_id: directorId }, 'PUT');
+          await reload();
+          const name = directors.find(item => item.id === directorId)?.display_name ?? directorId;
+          return `${name} revisará las solicitudes de ${current.name}.`;
+        }}>
+          {directors.length
+            ? <label>Director<select className="form-control" name="director" defaultValue={current.director_id ?? ''} required>
+              <option value="">Selecciona un director</option>
+              {directors.map(item => <option key={item.id} value={item.id}>{item.display_name}{item.display_name !== item.username ? ` (${item.username})` : ''}</option>)}
+            </select></label>
+            : <Field name="director" label="Identificador del director (aparece en su Mi cuenta)"/>}
+        </ActionForm>
+      </>}
     </AdminCard>
     <AdminCard title="Catálogo de carreras" tour="career-list" icon={GraduationCap} width="wide"
-      description="Carreras registradas, su habilitación y el director que revisa la malla.">
-      <Listing error={error} empty="No hay carreras registradas." head={['Carrera', 'Estado CES', 'Admite solicitudes', 'Director']}
-        rows={careers.map(item => [item.name, cesNames[item.ces_estado] ?? item.ces_estado, item.eligible === false ? 'No' : 'Sí', item.director_username ?? 'Sin asignar'])}/>
+      description="Carreras registradas, su habilitación y el director que revisa la malla. Elige una para editarla.">
+      <Listing error={error} empty="No hay carreras registradas." head={['Carrera', 'Estado CES', 'Admite solicitudes', 'Director', '']}
+        rows={careers.map(item => [item.name, cesNames[item.ces_estado] ?? item.ces_estado, item.eligible === false ? 'No' : 'Sí', directorName(item),
+          <button type="button" className="text-button" key="edit" onClick={() => setSelected(item.name)}>Editar</button>])}/>
     </AdminCard>
   </div></div>;
 }

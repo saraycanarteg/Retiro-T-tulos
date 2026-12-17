@@ -1,6 +1,6 @@
 import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react';
 import { ArrowRight, FileCheck2, ShieldCheck, UserRound, Users, X } from 'lucide-react';
-import { type CaseData, FAMILY_MESSAGE, groupByDay, PERSONAL_MESSAGE, prettyDate, prettyTime, type Slot, stateName } from './domain';
+import { type CaseData, FAMILY_MESSAGE, groupByDay, PERSONAL_MESSAGE, prettyDate, prettyTime, type Resubmission, type Slot, stateName } from './domain';
 
 export type Act = (work: () => Promise<string | void>, success: string) => Promise<boolean>;
 
@@ -15,7 +15,7 @@ export function CaseTable({ cases, onSelect }: { cases: CaseData[]; onSelect: (c
     <thead><tr><th>Expediente</th>{showStudent && <th>Estudiante</th>}<th>Carrera</th><th>Estado</th><th><span className="sr-only">Acciones</span></th></tr></thead>
     <tbody>{cases.map(c => <tr key={c.id}>
       <td><strong>{c.id}</strong></td>{showStudent && <td>{c.student_username ?? c.student ?? '—'}</td>}<td>{c.career}</td>
-      <td><span className={`table-status ${c.state === 'DETENIDO' ? 'status-warning' : ''}`}><i/>{stateName(c.state)}</span></td>
+      <td><span className={`table-status ${c.state === 'DETENIDO' ? 'status-warning' : ''}`}><i/>{stateName(c.state)}</span>{c.resubmission && <span className="table-badge">Reenviada</span>}</td>
       <td><button className="text-button" onClick={() => onSelect(c)}>Ver expediente <ArrowRight size={14}/></button></td>
     </tr>)}</tbody>
   </table></div>;
@@ -43,7 +43,7 @@ export function ReasonForm({ label, submitLabel, placeholder, busy, onSubmit, on
 }
 
 /** Reserva o reagenda. Con un turno activo el motivo es obligatorio, para estudiante y UAR. */
-export function BookingForm({ slots, current, busy, onSubmit }: { slots: Slot[]; current: boolean; busy: boolean; onSubmit: (slotId: string, reason: string) => void }) {
+export function BookingForm({ slots, current, busy, onSubmit, emptyText = 'No hay turnos publicados en este momento. Inténtalo más tarde o contacta a la UAR.' }: { slots: Slot[]; current: boolean; busy: boolean; onSubmit: (slotId: string, reason: string) => void; emptyText?: string }) {
   const id = useId();
   const [slotId, setSlotId] = useState('');
   const [reason, setReason] = useState('');
@@ -52,7 +52,7 @@ export function BookingForm({ slots, current, busy, onSubmit }: { slots: Slot[];
   const visible = site ? slots.filter(s => s.site === site) : slots;
   const selected = visible.find(s => s.id === slotId);
   const submit = (event: FormEvent) => { event.preventDefault(); if (selected && (!current || reason.trim())) onSubmit(selected.id, reason.trim()); };
-  if (!slots.length) return <div className="empty-inline">No hay turnos publicados en este momento. Inténtalo más tarde o contacta a la UAR.</div>;
+  if (!slots.length) return <div className="empty-inline">{emptyText}</div>;
   return <form className="stack-form" onSubmit={submit} data-tour="booking">
     {sites.length > 1 && <><label className="field-label" htmlFor={`${id}-site`}>Sede</label><select id={`${id}-site`} className="form-control" value={site} onChange={e => setSite(e.target.value)}><option value="">Todas las sedes</option>{sites.map(s => <option key={s}>{s}</option>)}</select></>}
     <div className="slot-days">{groupByDay(visible).map(([day, items]) => <fieldset key={day} className="slot-day"><legend>{day}</legend><div className="slot-options">{items.map(s =>
@@ -61,6 +61,24 @@ export function BookingForm({ slots, current, busy, onSubmit }: { slots: Slot[];
     <div className="info-panel"><strong>Antes de asistir</strong><p>{PERSONAL_MESSAGE}</p><p>{FAMILY_MESSAGE}</p></div>
     <div className="modal-actions"><button type="submit" className="button button-primary" disabled={busy || !selected || (current && !reason.trim())}>{current ? 'Confirmar cambio' : 'Confirmar turno'} <ArrowRight size={16}/></button></div>
   </form>;
+}
+
+/** Hora actual que se renueva sola: un turno puede comenzar con la pantalla abierta. */
+export function useNow(intervalMs = 30_000) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), intervalMs);
+    return () => clearInterval(timer);
+  }, [intervalMs]);
+  return now;
+}
+export const appointmentStarted = (data: CaseData, now: number) => Boolean(data.appointment_slot && Date.parse(data.appointment_slot.starts_at) <= now);
+
+/** Lo que el estudiante corrigió al reenviar y el motivo que se le había observado. */
+export function ResubmissionNote({ data }: { data: Resubmission }) {
+  return <div className="info-panel resubmission-note" role="note"><strong>El estudiante reenvió esta solicitud el {prettyDate(data.at)}</strong>
+    {data.previous_reason && <p>Motivo anterior: {data.previous_reason}</p>}
+    <p>{data.note ? `Nota del estudiante: ${data.note}` : 'El estudiante no dejó una nota.'}</p></div>;
 }
 
 export function AppointmentCard({ data }: { data: CaseData }) {

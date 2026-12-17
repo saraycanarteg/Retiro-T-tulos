@@ -171,14 +171,18 @@ ser su dueño (transferencia por el DBA).
 - `POST /cases/{id}/resubmit`: el estudiante reingresa un expediente `DETENIDO` a
   `SOLICITADO` (impedimento curricular) o `CURRICULO_APROBADO` (impedimento UAR)
   sin borrar revisiones ni historial. Admite `{"note": "..."}` opcional (máx. 500),
-  que queda en el evento `reingreso` como `nota`.
+  que queda en el evento `reingreso` como `nota`. Mientras la revisión de esa etapa
+  esté pendiente, el expediente del director (curricular) o de la UAR (UAR) incluye
+  `resubmission` (`at`, `stage`, `note`, `previous_reason`).
 - `POST /sites`, `POST /calendar/versions`, `POST /calendar/versions/{id}/publish`
   y `POST /calendar/closures` (con `fuente`): calendario anual versionado con
   feriados nacionales/provincia/cantón/sede, auditoría y validación de que un
   cambio de horario/zona no invalide cupos existentes. Un cierre cancela las
   citas `TURNO_AGENDADO` de esa sede y día (`cancelled_appointments`), devuelve
   los expedientes a `LISTO_PARA_RETIRO` y registra `cita_cancelada` +
-  `aviso_simulado`. `GET /sites`, `GET /calendar/versions` y
+  `aviso_simulado`. `POST /calendar/closures/preview` (`day`, `site`) devuelve
+  `known_site` y cuántos turnos cancelaría, sin registrar nada: la UI lo muestra
+  antes de confirmar. `GET /sites`, `GET /calendar/versions` y
   `GET /calendar/closures` (cierres desde hoy) alimentan la pantalla de la UAR.
 - Calendario fail-closed: sin versión vigente para el año, solo se usan los
   feriados nacionales de respaldo (2026 y 2027, con traslados); en otros años
@@ -189,7 +193,10 @@ ser su dueño (transferencia por el DBA).
 - `POST /cases/{id}/appointment/cancel` (`reason` obligatorio): antes de la hora
   el estudiante o la UAR cancelan el turno; después, solo la UAR registra la
   inasistencia con `no_show: true`. El cupo se libera y el expediente vuelve a
-  `LISTO_PARA_RETIRO`.
+  `LISTO_PARA_RETIRO`. En ese estado, el expediente del estudiante y de la UAR
+  incluye `last_cancellation` (`at`, `kind`: `estudiante`, `uar`, `inasistencia`
+  o `cierre`, `reason`). Si el turno ya comenzó, el `409` al estudiante le explica
+  que la UAR registrará la inasistencia.
 - `POST /cases/{id}/documents` con `media_type: application/pdf` exige que el
   contenido empiece con `%PDF-` (`422` en otro caso).
 
@@ -236,7 +243,8 @@ envía `usuario` y usa el rol devuelto por el servidor. En modo memoria, las cue
 `X-Demo-*`. Con PostgreSQL se usan las cuentas creadas por `seed_demo.py`.
 La UI también consume `/review/curricular`, `/resubmit`, `/careers`,
 `/careers/.../director`, `/directors`, `/appointment/cancel`, `/sites` y
-`/calendar/...`.
+`/calendar/...` (incluida la vista previa de cierres). En modo memoria,
+`GET /directors` ofrece la cuenta `director-demo` y los directores ya asignados.
 SENESCYT deposita el PDF de la resolución desde su pantalla por ID de petición,
 con el paquete de firma JSON cuando se exige verificación criptográfica.
 

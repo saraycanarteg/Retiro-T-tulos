@@ -72,7 +72,7 @@ export default function App() {
 
   const closeModal = () => setModal(null);
   const openRequest = () => {
-    setCareer(''); setCareers(null); setModal('request');
+    setCareer(''); setCareers(null); setError(''); setModal('request');
     call<unknown>('/careers')
       .then(list => setCareers(asList<Career>(list).filter(item => item.eligible !== false)))
       .catch(e => { setCareers([]); setError(errorMessage(e, 'No se pudo cargar el catálogo de carreras.')); });
@@ -214,7 +214,7 @@ export default function App() {
     <Tutorial steps={roleSteps[role]} initiallyOpen={resumeTutorial.current} onNavigate={navigateTutorial}/>
     {portalPanel && <PortalPanels key={portalPanel} panel={portalPanel} role={role} user={user} cases={cases}
       onClose={() => setPortalPanel(null)} reload={reloadCases} call={call}/>}
-    {modal === 'request' && <Modal eyebrow="NUEVO TRÁMITE" title="Solicitar mi título" onClose={closeModal}><form data-tour="request-form" onSubmit={e => { e.preventDefault(); void createCase(); }}><label className="field-label" htmlFor="career">Carrera</label><select id="career" className="form-control" value={career} onChange={e => setCareer(e.target.value)} required disabled={careers === null}><option value="">{careers === null ? 'Cargando carreras…' : careers.length ? 'Selecciona tu carrera' : 'No hay carreras disponibles'}</option>{careers?.map(item => <option key={item.name} value={item.name}>{item.name}</option>)}</select><p className="field-hint">Solo aparecen las carreras habilitadas por el CES para emitir títulos. Verifica que tu información académica esté actualizada antes de continuar.</p><div className="modal-actions"><button type="button" className="button button-outline" onClick={closeModal}>Cancelar</button><button type="submit" className="button button-primary" disabled={!career || loading}>Enviar solicitud <ArrowRight size={16}/></button></div></form></Modal>}
+    {modal === 'request' && <Modal eyebrow="NUEVO TRÁMITE" title="Solicitar mi título" onClose={closeModal}><form data-tour="request-form" onSubmit={e => { e.preventDefault(); void createCase(); }}><label className="field-label" htmlFor="career">Carrera</label><select id="career" className="form-control" value={career} onChange={e => setCareer(e.target.value)} required disabled={careers === null}><option value="">{careers === null ? 'Cargando carreras…' : careers.length ? 'Selecciona tu carrera' : 'No hay carreras disponibles'}</option>{careers?.map(item => <option key={item.name} value={item.name}>{item.name}</option>)}</select><p className="field-hint">Solo aparecen las carreras habilitadas por el CES para emitir títulos. Verifica que tu información académica esté actualizada antes de continuar.</p>{error && <div className="alert error-alert" role="alert"><Activity size={17}/><span>{error}</span></div>}<div className="modal-actions"><button type="button" className="button button-outline" onClick={closeModal}>Cancelar</button><button type="submit" className="button button-primary" disabled={!career || loading}>Enviar solicitud <ArrowRight size={16}/></button></div></form></Modal>}
   </div>;
 }
 

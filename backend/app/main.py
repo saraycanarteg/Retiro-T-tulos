@@ -176,6 +176,18 @@ class Delivery(BaseModel):
         return value.strip()
 
 
+class ClosurePreview(BaseModel):
+    """Día y sede de un cierre que aún no se registra."""
+
+    day: date
+    site: str = Field(min_length=1, max_length=120)
+
+    @field_validator("site")
+    @classmethod
+    def site_no_vacio(cls, value: str) -> str:
+        return _required_text(value, "site")
+
+
 class Closure(BaseModel):
     day: date
     site: str = Field(min_length=1, max_length=120)
@@ -631,6 +643,11 @@ def create_app(
     @application.post("/calendar/closures", status_code=201)
     def add_closure(data: Closure, user: Current):
         return backend.add_closure(user, data)
+
+    @application.post("/calendar/closures/preview")
+    def preview_closure(data: ClosurePreview, user: Current):
+        """Turnos que cancelaría el cierre, sin registrarlo."""
+        return backend.preview_closure(user, data)
 
     @application.get("/slots")
     def slots(user: Current):
