@@ -69,7 +69,7 @@ export function AppointmentCard({ data }: { data: CaseData }) {
   return <div className="appointment-card"><FileCheck2 size={19}/><div><span>Turno reservado</span><strong>{slot ? prettyDate(slot.starts_at) : data.appointment}</strong>{slot && <small>Sede {slot.site} · {slot.duration_minutes} min</small>}</div></div>;
 }
 
-export function Modal({ eyebrow, title, wide, onClose, children, tour }: { eyebrow: string; title: string; wide?: boolean; onClose: () => void; children: ReactNode; tour?: string }) {
+export function Modal({ eyebrow, title, wide, className = '', onClose, children, tour }: { eyebrow: string; title: string; wide?: boolean; className?: string; onClose: () => void; children: ReactNode; tour?: string }) {
   const box = useRef<HTMLElement>(null);
   const close = useRef(onClose);
   close.current = onClose;
@@ -90,7 +90,7 @@ export function Modal({ eyebrow, title, wide, onClose, children, tour }: { eyebr
     return () => { document.removeEventListener('keydown', onKey); previous?.focus?.(); };
   }, []);
   return <div className="modal-overlay" role="presentation" onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}>
-    <section ref={box} tabIndex={-1} className={`modal ${wide ? 'preview-modal' : ''}`} role="dialog" aria-modal="true" aria-labelledby="modal-title" data-tour-dialog={tour}>
+    <section ref={box} tabIndex={-1} className={`modal ${wide ? 'preview-modal' : ''} ${className}`} role="dialog" aria-modal="true" aria-labelledby="modal-title" data-tour-dialog={tour}>
       <div className="modal-head"><div><div className="eyebrow">{eyebrow}</div><h2 id="modal-title">{title}</h2></div><button className="icon-button" onClick={onClose} aria-label="Cerrar"><X size={19}/></button></div>
       {children}
     </section>

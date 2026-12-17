@@ -235,6 +235,7 @@ test('impedimento: muestra el motivo y permite reenviar', async () => {
 test('revisión curricular: el impedimento exige motivo', async () => {
   const user = open('director', baseCase('SOLICITADO'));
   await user.click(await button(/Ver expediente/));
+  expect(await screen.findByRole('dialog', { name: /Medicina/ })).toBeTruthy();
   await user.click(await button('Registrar impedimento'));
   const submit = await button('Registrar impedimento');
   expect(submit.disabled).toBe(true);
@@ -242,6 +243,14 @@ test('revisión curricular: el impedimento exige motivo', async () => {
   await user.click(submit);
   await waitFor(() => expect(posts()).toEqual([{ method: 'POST', path: '/cases/c1/review/curricular', body: { approved: false, reason: 'Faltan créditos' } }]));
   expect(sent.some(s => s.path === '/slots')).toBe(false);
+});
+
+test('director: cierra el detalle de la malla con Escape', async () => {
+  const user = open('director', baseCase('SOLICITADO'));
+  await user.click(await button(/Ver expediente/));
+  await screen.findByRole('dialog', { name: /Medicina/ });
+  await user.keyboard('{Escape}');
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 });
 
 test('revisión curricular: el director aprueba y no puede subir archivos', async () => {
