@@ -1,0 +1,107 @@
+
+=== E0: Preparación del entorno integrado
+  [PASS] Gateway Nginx sirve la SPA | esperado: HTTP 200 con index.html | obtenido: HTTP 200, 413 bytes
+  [PASS] Cabeceras de seguridad del gateway | esperado: CSP y X-Frame-Options DENY | obtenido: CSP=True, XFO=DENY
+  [PASS] API /health vía gateway | esperado: HTTP 200 | obtenido: HTTP 200 {'status': 'ok', 'mode': 'postgres'}
+  [PASS] Login estudiante1 | esperado: HTTP 200 con token | obtenido: HTTP 200 rol=estudiante
+  [PASS] Login estudiante2 | esperado: HTTP 200 con token | obtenido: HTTP 200 rol=estudiante
+  [PASS] Login director1 | esperado: HTTP 200 con token | obtenido: HTTP 200 rol=director
+  [PASS] Login uar1 | esperado: HTTP 200 con token | obtenido: HTTP 200 rol=uar
+  [PASS] Login uar2 | esperado: HTTP 200 con token | obtenido: HTTP 200 rol=uar
+  [PASS] Login senescyt1 | esperado: HTTP 200 con token | obtenido: HTTP 200 rol=senescyt
+  [PASS] Login con contraseña incorrecta | esperado: HTTP 401 | obtenido: HTTP 401
+  [PASS] UAR asigna director a la carrera | esperado: HTTP 200 | obtenido: HTTP 200
+
+=== E1: Feriados y cierres institucionales
+  [PASS] UAR registra sede 07:00-16:00 | esperado: HTTP 200 | obtenido: HTTP 200
+  [PASS] UAR crea calendario 2027 con feriado y cierre institucional | esperado: HTTP 201 | obtenido: HTTP 201
+  [PASS] UAR publica la versión del calendario | esperado: HTTP 200 | obtenido: HTTP 200
+  [PASS] Cupo en feriado nacional (2027-01-12) rechazado | esperado: HTTP 422 | obtenido: HTTP 422 La fecha no es hábil para la sede (feriado o cierre)
+  [PASS] Cupo en cierre institucional de la sede (2027-01-13) rechazado | esperado: HTTP 422 | obtenido: HTTP 422 La fecha no es hábil para la sede (feriado o cierre)
+  [PASS] Cupo en sábado (2027-01-16) rechazado | esperado: HTTP 422 | obtenido: HTTP 422 No se ofrecen turnos en fin de semana
+  [PASS] Cupo en día hábil aceptado | esperado: HTTP 201 | obtenido: HTTP 201
+  [PASS] UAR registra cierre puntual del día del cupo | esperado: HTTP 201 | obtenido: HTTP 201
+  [PASS] Cupo del día cerrado ya no se ofrece al estudiante | esperado: e1-cierre-posterior ausente de GET /slots | obtenido: cupos visibles=[]
+  [PASS] Reserva sobre cupo de día cerrado rechazada | esperado: HTTP 409 | obtenido: HTTP 409 La fecha no admite citas
+  [PASS] Sin cita registrada tras el rechazo | esperado: sin evento 'cita' | obtenido: eventos=['solicitud', 'curricular', 'uar', 'deposito', 'confirmacion_demo', 'aviso_simulado']
+
+=== E2: Horario de atención 07:00-16:00
+  [PASS] Sede con apertura 06:00 rechazada | esperado: HTTP 422 | obtenido: HTTP 422 [{"type": "value_error", "loc": ["body"], "msg": "Value error, El horario de atención debe estar entre 07:00 y 16:00", "input": {"nombre": "Sede horario inválid
+  [PASS] Sede con cierre 17:00 rechazada | esperado: HTTP 422 | obtenido: HTTP 422 [{"type": "value_error", "loc": ["body"], "msg": "Value error, El horario de atención debe estar entre 07:00 y 16:00", "input": {"nombre": "Sede horario inválid
+  [PASS] Cupo a las 06:30 (antes de apertura) | esperado: HTTP 422 | obtenido: HTTP 422 El turno está fuera del horario de atención de la sede
+  [PASS] Cupo a las 06:59 (un minuto antes) | esperado: HTTP 422 | obtenido: HTTP 422 El turno está fuera del horario de atención de la sede
+  [PASS] Cupo a las 15:30 + 60 min (termina 16:30) | esperado: HTTP 422 | obtenido: HTTP 422 El turno está fuera del horario de atención de la sede
+  [PASS] Cupo a las 16:00 (hora de cierre) | esperado: HTTP 422 | obtenido: HTTP 422 El turno está fuera del horario de atención de la sede
+  [PASS] Cupo a las 07:00 (límite de apertura) | esperado: HTTP 201 | obtenido: HTTP 201
+  [PASS] Cupo a las 15:00 + 60 min (termina 16:00) | esperado: HTTP 201 | obtenido: HTTP 201
+  [PASS] Estudiante no puede crear cupos | esperado: HTTP 403 | obtenido: HTTP 403 Rol no autorizado
+  [PASS] Todos los cupos ofrecidos están dentro de 07:00-16:00 | esperado: inicio >= 07:00 y fin <= 16:00 | obtenido: cupos=['07:00+60', '15:00+60']
+  [PASS] Estudiante reserva el cupo de las 07:00 | esperado: HTTP 200 | obtenido: HTTP 200
+  [PASS] Expediente en TURNO_AGENDADO | esperado: state=TURNO_AGENDADO | obtenido: state=TURNO_AGENDADO
+
+=== E3: Retiro personal del título
+  [PASS] Estudiante no puede registrar su propia entrega | esperado: HTTP 403 | obtenido: HTTP 403 Rol no autorizado
+  [PASS] Entrega sin cotejo de identidad rechazada | esperado: HTTP 409 | obtenido: HTTP 409 Se requiere turno e identidad verificada
+  [PASS] UAR registra entrega al estudiante | esperado: HTTP 200 | obtenido: HTTP 200
+  [PASS] Estado final ENTREGADO y receptor estudiante | esperado: state=ENTREGADO, recipient=estudiante | obtenido: state=ENTREGADO, recipient=estudiante
+  [PASS] Segunda entrega del mismo expediente rechazada | esperado: HTTP 409 | obtenido: HTTP 409 Se requiere turno e identidad verificada
+  [PASS] El estudiante ve su expediente ENTREGADO | esperado: state=ENTREGADO | obtenido: state=ENTREGADO
+  [PASS] Otro estudiante no puede ver el expediente | esperado: HTTP 404 | obtenido: HTTP 404 Expediente inexistente
+  [FAIL] Historial auditado del flujo completo | esperado: contiene ['solicitud', 'revision', 'deposito', 'confirmacion_demo', 'cita', 'entrega_rechazada', 'entrega'] | obtenido: eventos=['solicitud', 'curricular', 'uar', 'deposito', 'confirmacion_demo', 'aviso_simulado', 'cita', 'entrega_rechazada', 'entrega', 'entrega_rechazada']
+
+=== E4: Retiro por representante autorizado
+  [PASS] Estudiante reserva cupo | esperado: HTTP 200 | obtenido: HTTP 200
+  [PASS] Representante sin autorización/identidad verificada rechazado | esperado: HTTP 409 | obtenido: HTTP 409 Se requiere turno e identidad verificada
+  [PASS] Constancia antes de la entrega rechazada | esperado: HTTP 409 | obtenido: HTTP 409 La constancia solo se carga tras un retiro por familiar
+  [PASS] UAR registra entrega a representante verificado | esperado: HTTP 200 | obtenido: HTTP 200
+  [PASS] Entrega a representante queda pendiente de constancia | esperado: state=PENDIENTE_CONSTANCIA_ENTREGA, recipient=familiar | obtenido: state=PENDIENTE_CONSTANCIA_ENTREGA, recipient=familiar
+  [PASS] El expediente no figura ENTREGADO sin constancia | esperado: state != ENTREGADO | obtenido: state=PENDIENTE_CONSTANCIA_ENTREGA
+  [PASS] Rechazo y entrega a representante auditados | esperado: eventos entrega_rechazada y entrega | obtenido: eventos=['solicitud', 'curricular', 'uar', 'deposito', 'confirmacion_demo', 'aviso_simulado', 'cita', 'entrega_rechazada', 'entrega']
+
+=== E5: Comprobante de entrega cargado por UAR
+  [PASS] Constancia que no es PDF rechazada | esperado: HTTP 422 | obtenido: HTTP 422 [{"type": "value_error", "loc": ["body"], "msg": "Value error, La constancia debe ser un PDF válido (%PDF-)", "input": {"content": "texto plano", "file_name": "
+  [PASS] Constancia con extensión no PDF rechazada | esperado: HTTP 422 | obtenido: HTTP 422 [{"type": "value_error", "loc": ["body", "file_name"], "msg": "Value error, file_name debe terminar en .pdf", "input": "constancia.exe", "ctx": {"error": {}}}]
+  [PASS] Estudiante no puede cargar la constancia | esperado: HTTP 403 | obtenido: HTTP 403 Rol no autorizado
+  [PASS] UAR carga constancia PDF ficticia | esperado: HTTP 201 | obtenido: HTTP 201
+  [PASS] SHA-256 registrado coincide con el calculado localmente | esperado: f2949bb4aa3d8d2dc407d27f337eda4e9b71b78e0192262a87c8093df3dc5455 | obtenido: f2949bb4aa3d8d2dc407d27f337eda4e9b71b78e0192262a87c8093df3dc5455
+  [PASS] Expediente pasa a ENTREGADO tras la constancia | esperado: state=ENTREGADO | obtenido: state=ENTREGADO
+  [FAIL] UAR descarga la constancia íntegra | esperado: HTTP 200, bytes y X-Document-SHA256 iguales | obtenido: HTTP 200, sha256(bytes)=f2949bb4aa3d8d2d..., cabecera=..., Cache-Control=None
+  [PASS] Estudiante no puede descargar documentos | esperado: HTTP 403 | obtenido: HTTP 403 Rol no autorizado
+  [ERROR] URLError: <urlopen error [WinError 10061] No se puede establecer una conexión ya que el equipo de destino denegó expresamente dicha conexión>
+
+=== E6: Detección de comprobante alterado e integridad fallida
+  [PASS] Resolución con hash que no coincide rechazada | esperado: HTTP 422 | obtenido: HTTP 422 El archivo fue alterado
+  [PASS] Intento fallido auditado | esperado: evento verificacion_fallida | obtenido: eventos=['solicitud', 'curricular', 'uar', 'verificacion_fallida']
+  [PASS] Simulación: objeto de la constancia sobrescrito en S3 | esperado: sobrescritura con credenciales del servicio | obtenido: objeto sobrescrito
+  [PASS] Descarga de comprobante alterado bloqueada | esperado: HTTP 500 'Integridad comprometida' | obtenido: HTTP 500 {"detail":"Integridad comprometida: esperado f2949bb4aa3d..., leído 8710b814bac9..."}
+  [FAIL] Simulación: evento de entrega alterado directamente en la BD | esperado: UPDATE 1 | obtenido: ERE id = (SELE...
+                                                             ^
+  [FAIL] Verificación de auditoría detecta la alteración | esperado: valid=false | obtenido: HTTP 200 {"valid": true, "total": 38, "broken_seq": null, "reason": null}
+
+=== E7: Servicios institucionales simulados (SENESCYT)
+  [PASS] SENESCYT no puede leer expedientes | esperado: HTTP 403 | obtenido: HTTP 403 Rol no autorizado
+  [PASS] SENESCYT no puede listar expedientes | esperado: HTTP 403 | obtenido: HTTP 403 Rol no autorizado
+  [PASS] SENESCYT no puede depositar otro tipo de documento | esperado: HTTP 403 | obtenido: HTTP 403 Tipo de documento no autorizado
+  [PASS] UAR no puede depositar resoluciones | esperado: HTTP 403 | obtenido: HTTP 403 Tipo de documento no autorizado
+  [PASS] Copia provisional marcada como no oficial | esperado: valid_for_official_use=false y marca de agua | obtenido: HTTP 200 watermark='COPIA PROVISIONAL - NO OFICIAL - SIN LEGALIZACIÓN' oficial=False
+  [PASS] Resolución con firma inválida rechazada | esperado: HTTP 422 | obtenido: HTTP 422 Firma alterada o inválida
+  [PASS] Resolución con certificado revocado rechazada | esperado: HTTP 422 | obtenido: HTTP 422 Certificado revocado
+  [PASS] Resolución con certificado expirado rechazada | esperado: HTTP 422 | obtenido: HTTP 422 Certificado expirado
+  [PASS] Resolución con emisor no reconocido queda PENDIENTE sin habilitar retiro | esperado: HTTP 201, verificación=PENDIENTE, estado=EN_LEGALIZACION | obtenido: HTTP 201, verificación=PENDIENTE, estado=EN_LEGALIZACION
+  [PASS] Confirmación bloqueada tras emisor no reconocido | esperado: HTTP 409 | obtenido: HTTP 409 Falta verificación de prueba
+  [PASS] Resolución con revocación pendiente queda PENDIENTE_REVOCACION sin habilitar retiro | esperado: HTTP 201, verificación=PENDIENTE_REVOCACION, estado=EN_LEGALIZACION | obtenido: HTTP 201, verificación=PENDIENTE_REVOCACION, estado=EN_LEGALIZACION
+  [PASS] Confirmación bloqueada tras revocación pendiente | esperado: HTTP 409 | obtenido: HTTP 409 Falta verificación de prueba
+  [PASS] Resolución simulada válida se marca como demo | esperado: demo=true, PENDIENTE_CONFIRMACION_DEMO | obtenido: demo=True, state=PENDIENTE_CONFIRMACION_DEMO, emisor=SENESCYT_TEST
+  [PASS] Copia provisional retirada tras la legalización | esperado: HTTP 410 | obtenido: HTTP 410 La copia provisional dejó de estar disponible al recibirse la versión legalizada
+  [PASS] UAR confirma disponibilidad (aviso simulado) | esperado: HTTP 200 | obtenido: HTTP 200
+  [PASS] Aviso al estudiante registrado como canal simulado | esperado: evento aviso_simulado | obtenido: eventos=['solicitud', 'curricular', 'uar', 'verificacion_fallida', 'verificacion_fallida', 'verificacion_fallida', 'verificacion_fallida', 'deposito', 'verificacion_pendiente_revocacion', 'deposito', 'confirmacion_demo', 'aviso_simulado']
+
+=== Resumen
+E0 PASS (11/11 comprobaciones)
+E1 PASS (11/11 comprobaciones)
+E2 PASS (12/12 comprobaciones)
+E3 FAIL (7/8 comprobaciones)
+E4 PASS (7/7 comprobaciones)
+E5 FAIL (7/8 comprobaciones) - URLError: <urlopen error [WinError 10061] No se puede establecer una conexión ya que el equipo de destino denegó expresamente dicha conexión>
+E6 FAIL (4/6 comprobaciones)
+E7 PASS (16/16 comprobaciones)

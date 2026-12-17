@@ -1,0 +1,587 @@
+{
+  "started_at": "2026-12-17T00:50:14.389859+00:00",
+  "finished_at": "2026-12-17T00:50:18.049118+00:00",
+  "base_url": "http://127.0.0.1:18080",
+  "scenarios": [
+    {
+      "key": "E0",
+      "title": "Preparación del entorno integrado",
+      "status": "PASS",
+      "error": "",
+      "checks": [
+        {
+          "name": "Gateway Nginx sirve la SPA",
+          "expected": "HTTP 200 con index.html",
+          "obtained": "HTTP 200, 413 bytes",
+          "ok": true
+        },
+        {
+          "name": "Cabeceras de seguridad del gateway",
+          "expected": "CSP y X-Frame-Options DENY",
+          "obtained": "CSP=True, XFO=DENY",
+          "ok": true
+        },
+        {
+          "name": "API /health vía gateway",
+          "expected": "HTTP 200",
+          "obtained": "HTTP 200 {'status': 'ok', 'mode': 'postgres'}",
+          "ok": true
+        },
+        {
+          "name": "Login estudiante1",
+          "expected": "HTTP 200 con token",
+          "obtained": "HTTP 200 rol=estudiante",
+          "ok": true
+        },
+        {
+          "name": "Login estudiante2",
+          "expected": "HTTP 200 con token",
+          "obtained": "HTTP 200 rol=estudiante",
+          "ok": true
+        },
+        {
+          "name": "Login director1",
+          "expected": "HTTP 200 con token",
+          "obtained": "HTTP 200 rol=director",
+          "ok": true
+        },
+        {
+          "name": "Login uar1",
+          "expected": "HTTP 200 con token",
+          "obtained": "HTTP 200 rol=uar",
+          "ok": true
+        },
+        {
+          "name": "Login uar2",
+          "expected": "HTTP 200 con token",
+          "obtained": "HTTP 200 rol=uar",
+          "ok": true
+        },
+        {
+          "name": "Login senescyt1",
+          "expected": "HTTP 200 con token",
+          "obtained": "HTTP 200 rol=senescyt",
+          "ok": true
+        },
+        {
+          "name": "Login con contraseña incorrecta",
+          "expected": "HTTP 401",
+          "obtained": "HTTP 401",
+          "ok": true
+        },
+        {
+          "name": "UAR asigna director a la carrera",
+          "expected": "HTTP 200",
+          "obtained": "HTTP 200",
+          "ok": true
+        }
+      ]
+    },
+    {
+      "key": "E1",
+      "title": "Feriados y cierres institucionales",
+      "status": "PASS",
+      "error": "",
+      "checks": [
+        {
+          "name": "UAR registra sede 07:00-16:00",
+          "expected": "HTTP 200",
+          "obtained": "HTTP 200",
+          "ok": true
+        },
+        {
+          "name": "UAR crea calendario 2027 con feriado y cierre institucional",
+          "expected": "HTTP 201",
+          "obtained": "HTTP 201",
+          "ok": true
+        },
+        {
+          "name": "UAR publica la versión del calendario",
+          "expected": "HTTP 200",
+          "obtained": "HTTP 200",
+          "ok": true
+        },
+        {
+          "name": "Cupo en feriado nacional (2027-01-12) rechazado",
+          "expected": "HTTP 422",
+          "obtained": "HTTP 422 La fecha no es hábil para la sede (feriado o cierre)",
+          "ok": true
+        },
+        {
+          "name": "Cupo en cierre institucional de la sede (2027-01-13) rechazado",
+          "expected": "HTTP 422",
+          "obtained": "HTTP 422 La fecha no es hábil para la sede (feriado o cierre)",
+          "ok": true
+        },
+        {
+          "name": "Cupo en sábado (2027-01-16) rechazado",
+          "expected": "HTTP 422",
+          "obtained": "HTTP 422 No se ofrecen turnos en fin de semana",
+          "ok": true
+        },
+        {
+          "name": "Cupo en día hábil aceptado",
+          "expected": "HTTP 201",
+          "obtained": "HTTP 201",
+          "ok": true
+        },
+        {
+          "name": "UAR registra cierre puntual del día del cupo",
+          "expected": "HTTP 201",
+          "obtained": "HTTP 201",
+          "ok": true
+        },
+        {
+          "name": "Cupo del día cerrado ya no se ofrece al estudiante",
+          "expected": "e1-cierre-posterior ausente de GET /slots",
+          "obtained": "cupos visibles=[]",
+          "ok": true
+        },
+        {
+          "name": "Reserva sobre cupo de día cerrado rechazada",
+          "expected": "HTTP 409",
+          "obtained": "HTTP 409 La fecha no admite citas",
+          "ok": true
+        },
+        {
+          "name": "Sin cita registrada tras el rechazo",
+          "expected": "sin evento 'cita'",
+          "obtained": "eventos=['solicitud', 'curricular', 'uar', 'deposito', 'confirmacion_demo', 'aviso_simulado']",
+          "ok": true
+        }
+      ]
+    },
+    {
+      "key": "E2",
+      "title": "Horario de atención 07:00-16:00",
+      "status": "PASS",
+      "error": "",
+      "checks": [
+        {
+          "name": "Sede con apertura 06:00 rechazada",
+          "expected": "HTTP 422",
+          "obtained": "HTTP 422 [{\"type\": \"value_error\", \"loc\": [\"body\"], \"msg\": \"Value error, El horario de atención debe estar entre 07:00 y 16:00\", \"input\": {\"nombre\": \"Sede horario inválid",
+          "ok": true
+        },
+        {
+          "name": "Sede con cierre 17:00 rechazada",
+          "expected": "HTTP 422",
+          "obtained": "HTTP 422 [{\"type\": \"value_error\", \"loc\": [\"body\"], \"msg\": \"Value error, El horario de atención debe estar entre 07:00 y 16:00\", \"input\": {\"nombre\": \"Sede horario inválid",
+          "ok": true
+        },
+        {
+          "name": "Cupo a las 06:30 (antes de apertura)",
+          "expected": "HTTP 422",
+          "obtained": "HTTP 422 El turno está fuera del horario de atención de la sede",
+          "ok": true
+        },
+        {
+          "name": "Cupo a las 06:59 (un minuto antes)",
+          "expected": "HTTP 422",
+          "obtained": "HTTP 422 El turno está fuera del horario de atención de la sede",
+          "ok": true
+        },
+        {
+          "name": "Cupo a las 15:30 + 60 min (termina 16:30)",
+          "expected": "HTTP 422",
+          "obtained": "HTTP 422 El turno está fuera del horario de atención de la sede",
+          "ok": true
+        },
+        {
+          "name": "Cupo a las 16:00 (hora de cierre)",
+          "expected": "HTTP 422",
+          "obtained": "HTTP 422 El turno está fuera del horario de atención de la sede",
+          "ok": true
+        },
+        {
+          "name": "Cupo a las 07:00 (límite de apertura)",
+          "expected": "HTTP 201",
+          "obtained": "HTTP 201",
+          "ok": true
+        },
+        {
+          "name": "Cupo a las 15:00 + 60 min (termina 16:00)",
+          "expected": "HTTP 201",
+          "obtained": "HTTP 201",
+          "ok": true
+        },
+        {
+          "name": "Estudiante no puede crear cupos",
+          "expected": "HTTP 403",
+          "obtained": "HTTP 403 Rol no autorizado",
+          "ok": true
+        },
+        {
+          "name": "Todos los cupos ofrecidos están dentro de 07:00-16:00",
+          "expected": "inicio >= 07:00 y fin <= 16:00",
+          "obtained": "cupos=['07:00+60', '15:00+60']",
+          "ok": true
+        },
+        {
+          "name": "Estudiante reserva el cupo de las 07:00",
+          "expected": "HTTP 200",
+          "obtained": "HTTP 200",
+          "ok": true
+        },
+        {
+          "name": "Expediente en TURNO_AGENDADO",
+          "expected": "state=TURNO_AGENDADO",
+          "obtained": "state=TURNO_AGENDADO",
+          "ok": true
+        }
+      ]
+    },
+    {
+      "key": "E3",
+      "title": "Retiro personal del título",
+      "status": "PASS",
+      "error": "",
+      "checks": [
+        {
+          "name": "Estudiante no puede registrar su propia entrega",
+          "expected": "HTTP 403",
+          "obtained": "HTTP 403 Rol no autorizado",
+          "ok": true
+        },
+        {
+          "name": "Entrega sin cotejo de identidad rechazada",
+          "expected": "HTTP 409",
+          "obtained": "HTTP 409 Se requiere turno e identidad verificada",
+          "ok": true
+        },
+        {
+          "name": "UAR registra entrega al estudiante",
+          "expected": "HTTP 200",
+          "obtained": "HTTP 200",
+          "ok": true
+        },
+        {
+          "name": "Estado final ENTREGADO y receptor estudiante",
+          "expected": "state=ENTREGADO, recipient=estudiante",
+          "obtained": "state=ENTREGADO, recipient=estudiante",
+          "ok": true
+        },
+        {
+          "name": "Segunda entrega del mismo expediente rechazada",
+          "expected": "HTTP 409",
+          "obtained": "HTTP 409 Se requiere turno e identidad verificada",
+          "ok": true
+        },
+        {
+          "name": "El estudiante ve su expediente ENTREGADO",
+          "expected": "state=ENTREGADO",
+          "obtained": "state=ENTREGADO",
+          "ok": true
+        },
+        {
+          "name": "Otro estudiante no puede ver el expediente",
+          "expected": "HTTP 404",
+          "obtained": "HTTP 404 Expediente inexistente",
+          "ok": true
+        },
+        {
+          "name": "Historial auditado del flujo completo",
+          "expected": "contiene ['solicitud', 'curricular', 'uar', 'deposito', 'confirmacion_demo', 'cita', 'entrega_rechazada', 'entrega']",
+          "obtained": "eventos=['solicitud', 'curricular', 'uar', 'deposito', 'confirmacion_demo', 'aviso_simulado', 'cita', 'entrega_rechazada', 'entrega', 'entrega_rechazada']",
+          "ok": true
+        }
+      ]
+    },
+    {
+      "key": "E4",
+      "title": "Retiro por representante autorizado",
+      "status": "PASS",
+      "error": "",
+      "checks": [
+        {
+          "name": "Estudiante reserva cupo",
+          "expected": "HTTP 200",
+          "obtained": "HTTP 200",
+          "ok": true
+        },
+        {
+          "name": "Representante sin autorización/identidad verificada rechazado",
+          "expected": "HTTP 409",
+          "obtained": "HTTP 409 Se requiere turno e identidad verificada",
+          "ok": true
+        },
+        {
+          "name": "Constancia antes de la entrega rechazada",
+          "expected": "HTTP 409",
+          "obtained": "HTTP 409 La constancia solo se carga tras un retiro por familiar",
+          "ok": true
+        },
+        {
+          "name": "UAR registra entrega a representante verificado",
+          "expected": "HTTP 200",
+          "obtained": "HTTP 200",
+          "ok": true
+        },
+        {
+          "name": "Entrega a representante queda pendiente de constancia",
+          "expected": "state=PENDIENTE_CONSTANCIA_ENTREGA, recipient=familiar",
+          "obtained": "state=PENDIENTE_CONSTANCIA_ENTREGA, recipient=familiar",
+          "ok": true
+        },
+        {
+          "name": "El expediente no figura ENTREGADO sin constancia",
+          "expected": "state != ENTREGADO",
+          "obtained": "state=PENDIENTE_CONSTANCIA_ENTREGA",
+          "ok": true
+        },
+        {
+          "name": "Rechazo y entrega a representante auditados",
+          "expected": "eventos entrega_rechazada y entrega",
+          "obtained": "eventos=['solicitud', 'curricular', 'uar', 'deposito', 'confirmacion_demo', 'aviso_simulado', 'cita', 'entrega_rechazada', 'entrega']",
+          "ok": true
+        }
+      ]
+    },
+    {
+      "key": "E5",
+      "title": "Comprobante de entrega cargado por UAR",
+      "status": "PASS",
+      "error": "",
+      "checks": [
+        {
+          "name": "Constancia que no es PDF rechazada",
+          "expected": "HTTP 422",
+          "obtained": "HTTP 422 [{\"type\": \"value_error\", \"loc\": [\"body\"], \"msg\": \"Value error, La constancia debe ser un PDF válido (%PDF-)\", \"input\": {\"content\": \"texto plano\", \"file_name\": \"",
+          "ok": true
+        },
+        {
+          "name": "Constancia con extensión no PDF rechazada",
+          "expected": "HTTP 422",
+          "obtained": "HTTP 422 [{\"type\": \"value_error\", \"loc\": [\"body\", \"file_name\"], \"msg\": \"Value error, file_name debe terminar en .pdf\", \"input\": \"constancia.exe\", \"ctx\": {\"error\": {}}}]",
+          "ok": true
+        },
+        {
+          "name": "Estudiante no puede cargar la constancia",
+          "expected": "HTTP 403",
+          "obtained": "HTTP 403 Rol no autorizado",
+          "ok": true
+        },
+        {
+          "name": "UAR carga constancia PDF ficticia",
+          "expected": "HTTP 201",
+          "obtained": "HTTP 201",
+          "ok": true
+        },
+        {
+          "name": "SHA-256 registrado coincide con el calculado localmente",
+          "expected": "f2949bb4aa3d8d2dc407d27f337eda4e9b71b78e0192262a87c8093df3dc5455",
+          "obtained": "f2949bb4aa3d8d2dc407d27f337eda4e9b71b78e0192262a87c8093df3dc5455",
+          "ok": true
+        },
+        {
+          "name": "Expediente pasa a ENTREGADO tras la constancia",
+          "expected": "state=ENTREGADO",
+          "obtained": "state=ENTREGADO",
+          "ok": true
+        },
+        {
+          "name": "UAR descarga la constancia íntegra",
+          "expected": "HTTP 200, bytes y X-Document-SHA256 iguales",
+          "obtained": "HTTP 200, sha256(bytes)=f2949bb4aa3d8d2d..., cabecera=f2949bb4aa3d8d2d..., Cache-Control=no-store",
+          "ok": true
+        },
+        {
+          "name": "Estudiante no puede descargar documentos",
+          "expected": "HTTP 403",
+          "obtained": "HTTP 403 Rol no autorizado",
+          "ok": true
+        },
+        {
+          "name": "Objeto S3 no accesible de forma anónima",
+          "expected": "HTTP 403 (bucket privado)",
+          "obtained": "HTTP 403",
+          "ok": true
+        },
+        {
+          "name": "Listado anónimo del bucket denegado",
+          "expected": "HTTP 403",
+          "obtained": "HTTP 403",
+          "ok": true
+        },
+        {
+          "name": "El gateway web no expone el almacenamiento",
+          "expected": "sin bytes del PDF (fallback a la SPA)",
+          "obtained": "HTTP 200, contiene PDF=False",
+          "ok": true
+        },
+        {
+          "name": "Expediente referencia la constancia",
+          "expected": "delivery_certificate con mismo sha256",
+          "obtained": "file=constancia-entrega-ficticia.pdf, sha256=f2949bb4aa3d8d2d...",
+          "ok": true
+        },
+        {
+          "name": "Evento de auditoría de la carga",
+          "expected": "constancia_entrega_cargada",
+          "obtained": "eventos=['solicitud', 'curricular', 'uar', 'deposito', 'confirmacion_demo', 'aviso_simulado', 'cita', 'entrega_rechazada', 'entrega', 'constancia_entrega_cargada']",
+          "ok": true
+        },
+        {
+          "name": "Cadena de auditoría íntegra",
+          "expected": "valid=true",
+          "obtained": "HTTP 200 {'valid': True, 'total': 34, 'broken_seq': None, 'reason': None}",
+          "ok": true
+        },
+        {
+          "name": "Estudiante no puede verificar la auditoría",
+          "expected": "HTTP 403",
+          "obtained": "HTTP 403 Rol no autorizado",
+          "ok": true
+        }
+      ]
+    },
+    {
+      "key": "E6",
+      "title": "Detección de comprobante alterado e integridad fallida",
+      "status": "PASS",
+      "error": "",
+      "checks": [
+        {
+          "name": "Resolución con hash que no coincide rechazada",
+          "expected": "HTTP 422",
+          "obtained": "HTTP 422 El archivo fue alterado",
+          "ok": true
+        },
+        {
+          "name": "Intento fallido auditado",
+          "expected": "evento verificacion_fallida",
+          "obtained": "eventos=['solicitud', 'curricular', 'uar', 'verificacion_fallida']",
+          "ok": true
+        },
+        {
+          "name": "Simulación: objeto de la constancia sobrescrito en S3",
+          "expected": "sobrescritura con credenciales del servicio",
+          "obtained": "objeto sobrescrito",
+          "ok": true
+        },
+        {
+          "name": "Descarga de comprobante alterado bloqueada",
+          "expected": "HTTP 500 'Integridad comprometida'",
+          "obtained": "HTTP 500 {\"detail\":\"Integridad comprometida: esperado f2949bb4aa3d..., leído 8710b814bac9...\"}",
+          "ok": true
+        },
+        {
+          "name": "Simulación: evento de entrega alterado directamente en la BD",
+          "expected": "UPDATE 1",
+          "obtained": "UPDATE 1",
+          "ok": true
+        },
+        {
+          "name": "Verificación de auditoría detecta la alteración",
+          "expected": "valid=false",
+          "obtained": "HTTP 200 {\"valid\": false, \"total\": 38, \"broken_seq\": 33, \"reason\": \"event_hash no coincide con el contenido almacenado\"}",
+          "ok": true
+        }
+      ]
+    },
+    {
+      "key": "E7",
+      "title": "Servicios institucionales simulados (SENESCYT)",
+      "status": "PASS",
+      "error": "",
+      "checks": [
+        {
+          "name": "SENESCYT no puede leer expedientes",
+          "expected": "HTTP 403",
+          "obtained": "HTTP 403 Rol no autorizado",
+          "ok": true
+        },
+        {
+          "name": "SENESCYT no puede listar expedientes",
+          "expected": "HTTP 403",
+          "obtained": "HTTP 403 Rol no autorizado",
+          "ok": true
+        },
+        {
+          "name": "SENESCYT no puede depositar otro tipo de documento",
+          "expected": "HTTP 403",
+          "obtained": "HTTP 403 Tipo de documento no autorizado",
+          "ok": true
+        },
+        {
+          "name": "UAR no puede depositar resoluciones",
+          "expected": "HTTP 403",
+          "obtained": "HTTP 403 Tipo de documento no autorizado",
+          "ok": true
+        },
+        {
+          "name": "Copia provisional marcada como no oficial",
+          "expected": "valid_for_official_use=false y marca de agua",
+          "obtained": "HTTP 200 watermark='COPIA PROVISIONAL - NO OFICIAL - SIN LEGALIZACIÓN' oficial=False",
+          "ok": true
+        },
+        {
+          "name": "Resolución con firma inválida rechazada",
+          "expected": "HTTP 422",
+          "obtained": "HTTP 422 Firma alterada o inválida",
+          "ok": true
+        },
+        {
+          "name": "Resolución con certificado revocado rechazada",
+          "expected": "HTTP 422",
+          "obtained": "HTTP 422 Certificado revocado",
+          "ok": true
+        },
+        {
+          "name": "Resolución con certificado expirado rechazada",
+          "expected": "HTTP 422",
+          "obtained": "HTTP 422 Certificado expirado",
+          "ok": true
+        },
+        {
+          "name": "Resolución con emisor no reconocido queda PENDIENTE sin habilitar retiro",
+          "expected": "HTTP 201, verificación=PENDIENTE, estado=EN_LEGALIZACION",
+          "obtained": "HTTP 201, verificación=PENDIENTE, estado=EN_LEGALIZACION",
+          "ok": true
+        },
+        {
+          "name": "Confirmación bloqueada tras emisor no reconocido",
+          "expected": "HTTP 409",
+          "obtained": "HTTP 409 Falta verificación de prueba",
+          "ok": true
+        },
+        {
+          "name": "Resolución con revocación pendiente queda PENDIENTE_REVOCACION sin habilitar retiro",
+          "expected": "HTTP 201, verificación=PENDIENTE_REVOCACION, estado=EN_LEGALIZACION",
+          "obtained": "HTTP 201, verificación=PENDIENTE_REVOCACION, estado=EN_LEGALIZACION",
+          "ok": true
+        },
+        {
+          "name": "Confirmación bloqueada tras revocación pendiente",
+          "expected": "HTTP 409",
+          "obtained": "HTTP 409 Falta verificación de prueba",
+          "ok": true
+        },
+        {
+          "name": "Resolución simulada válida se marca como demo",
+          "expected": "demo=true, PENDIENTE_CONFIRMACION_DEMO",
+          "obtained": "demo=True, state=PENDIENTE_CONFIRMACION_DEMO, emisor=SENESCYT_TEST",
+          "ok": true
+        },
+        {
+          "name": "Copia provisional retirada tras la legalización",
+          "expected": "HTTP 410",
+          "obtained": "HTTP 410 La copia provisional dejó de estar disponible al recibirse la versión legalizada",
+          "ok": true
+        },
+        {
+          "name": "UAR confirma disponibilidad (aviso simulado)",
+          "expected": "HTTP 200",
+          "obtained": "HTTP 200",
+          "ok": true
+        },
+        {
+          "name": "Aviso al estudiante registrado como canal simulado",
+          "expected": "evento aviso_simulado",
+          "obtained": "eventos=['solicitud', 'curricular', 'uar', 'verificacion_fallida', 'verificacion_fallida', 'verificacion_fallida', 'verificacion_fallida', 'deposito', 'verificacion_pendiente_revocacion', 'deposito', 'confirmacion_demo', 'aviso_simulado']",
+          "ok": true
+        }
+      ]
+    }
+  ]
+}
