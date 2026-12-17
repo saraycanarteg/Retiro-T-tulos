@@ -31,6 +31,9 @@ class Accion(str, Enum):
     VERIFICAR_DOCUMENTO = "verificar_documento"
     DESCARGAR_DOCUMENTO = "descargar_documento"
     VERIFICAR_AUDITORIA = "verificar_auditoria"
+    VER_CATALOGO = "ver_catalogo"
+    GESTIONAR_CARRERAS = "gestionar_carreras"
+    CANCELAR_CITA = "cancelar_cita"
 
 
 @dataclass(frozen=True)
@@ -45,7 +48,7 @@ class PermisoDenegado(PermissionError):
 
 # Acciones que un estudiante solo puede ejecutar sobre su propio expediente.
 ACCIONES_CON_PROPIEDAD = frozenset(
-    {Accion.VER_EXPEDIENTE, Accion.AGENDAR, Accion.REINGRESAR}
+    {Accion.VER_EXPEDIENTE, Accion.AGENDAR, Accion.REINGRESAR, Accion.CANCELAR_CITA}
 )
 
 PERMISOS_POR_ROL: dict[str, frozenset[Accion]] = {
@@ -55,13 +58,16 @@ PERMISOS_POR_ROL: dict[str, frozenset[Accion]] = {
             Accion.VER_EXPEDIENTE,
             Accion.LISTAR_CUPOS,
             Accion.AGENDAR,
+            Accion.CANCELAR_CITA,
             Accion.REINGRESAR,
+            Accion.VER_CATALOGO,
         }
     ),
     "director": frozenset(
         {
             Accion.VER_EXPEDIENTE,
             Accion.REVISAR_CURRICULAR,
+            Accion.VER_CATALOGO,
         }
     ),
     "uar": frozenset(
@@ -73,6 +79,7 @@ PERMISOS_POR_ROL: dict[str, frozenset[Accion]] = {
             Accion.GESTIONAR_CUPOS,
             Accion.LISTAR_CUPOS,
             Accion.AGENDAR,
+            Accion.CANCELAR_CITA,
             Accion.ENTREGAR,
             Accion.SUBIR_CONSTANCIA_ENTREGA,
             Accion.ASIGNAR_DIRECTOR,
@@ -82,6 +89,8 @@ PERMISOS_POR_ROL: dict[str, frozenset[Accion]] = {
             Accion.VERIFICAR_DOCUMENTO,
             Accion.DESCARGAR_DOCUMENTO,
             Accion.VERIFICAR_AUDITORIA,
+            Accion.VER_CATALOGO,
+            Accion.GESTIONAR_CARRERAS,
         }
     ),
     # El depósito externo es de escritura ciega: solo puede depositar resoluciones.

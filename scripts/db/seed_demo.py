@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "backend"))
 
 from app.modules.auditoria.service import append_event  # noqa: E402
+from app.modules.catalogo import CARRERAS_DEMO  # noqa: E402
 from app.modules.demo_academics import CAREERS, STUDENT_SCENARIOS, demo_evidence  # noqa: E402
 from app.modules.identidad.passwords import hash_password  # noqa: E402
 
@@ -72,6 +73,18 @@ def seed_case(session: Session, career: str, career_id, student: str, student_id
     return {"id": case_id, "carrera": career, "estudiante": student, "escenario": scenario}
 
 
+def seed_catalog(session: Session) -> None:
+    """Carreras elegibles para solicitar; no sobrescribe cambios hechos por UAR."""
+    for career, ces_estado in CARRERAS_DEMO:
+        session.execute(
+            text(
+                "INSERT INTO expedientes.carreras (nombre, ces_estado) "
+                "VALUES (:career, :ces) ON CONFLICT (nombre) DO NOTHING"
+            ),
+            {"career": career, "ces": ces_estado},
+        )
+
+
 def seed_cases(session: Session, users: dict[str, str]) -> list[dict]:
     cases = []
     for career, director, _, _ in CAREERS:
@@ -104,6 +117,7 @@ def main() -> int:
     try:
         with Session(engine) as session, session.begin():
             users = {name: seed_user(session, name, role, password_hash) for name, role in DEMO_USERS}
+            seed_catalog(session)
             cases = seed_cases(session, users)
     finally:
         engine.dispose()

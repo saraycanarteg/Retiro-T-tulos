@@ -7,14 +7,14 @@ ACTIVAS es la última barrera contra dobles reservas.
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from .calendario import (
-    SedeNoEncontrada,
+    CalendarioError, SedeNoEncontrada,
     _sede_row,
     es_dia_habil,
     validar_horario_cupo,
@@ -55,7 +55,7 @@ def _validar_dia_y_horario(
         inicio_local, _ = validar_horario_cupo(sede, inicia_en, duracion_minutos)
     except Exception as exc:
         raise AgendaError(str(exc)) from exc
-    if not es_dia_habil(session, sede_id=str(sede["id"]), dia=inicio_local.date()):
+    if not _dia_habil(session, sede_id=str(sede["id"]), dia=inicio_local.date()):
         raise AgendaError("La fecha no es hábil para la sede (feriado o cierre)")
 
 
@@ -339,3 +339,162 @@ def reservar_cupo(
         "anterior_cupo_id": anterior_cupo_id,
         "idempotente": False,
     }
+
+
+class CitaNoActiva(AgendaError):
+    pass
+
+
+class MomentoCancelacionInvalido(AgendaError):
+    pass
+
+
+def _liberar_cita(
+    session: Session, *, expediente_id: str, cita_id: str, ahora_utc: datetime
+) -> None:
+    """Cancela la cita y devuelve el expediente a LISTO_PARA_RETIRO."""
+    session.execute(
+        text("UPDATE agenda.citas SET estado = 'CANCELADA' WHERE id = CAST(:id AS uuid)"),
+        {"id": str(cita_id)},
+    )
+    session.execute(
+        text(
+            """
+            UPDATE expedientes.expedientes
+            SET estado = 'LISTO_PARA_RETIRO',
+                actualizado_en = CAST(:ahora AS timestamptz),
+                version = version + 1
+            WHERE id = CAST(:id AS uuid)
+            """
+        ),
+        {"id": str(expediente_id), "ahora": ahora_utc.isoformat()},
+    )
+
+
+def cancelar_cita(
+    session: Session,
+    *,
+    expediente_id: str,
+    inasistencia: bool = False,
+    ahora: datetime | None = None,
+) -> dict[str, Any]:
+    """Cancela la cita ACTIVA del expediente (anticipada o por inasistencia).
+
+    - Cancelación anticipada: el turno todavía no comienza; el cupo vuelve a
+      ofrecerse a otros estudiantes.
+    - Inasistencia: el turno ya comenzó y la persona no se presentó.
+    En ambos casos el expediente vuelve a LISTO_PARA_RETIRO para reagendar.
+    Bloquea expediente y luego cita (mismo orden que reservar_cupo). No hace commit.
+    """
+    ahora_utc = _to_utc(ahora)
+    expediente = session.execute(
+        text(
+            "SELECT id, estado FROM expedientes.expedientes "
+            "WHERE id = CAST(:id AS uuid) FOR UPDATE"
+        ),
+        {"id": str(expediente_id)},
+    ).mappings().first()
+    if expediente is None:
+        raise ExpedienteNoEncontrado(f"Expediente inexistente: {expediente_id}")
+    if expediente["estado"] != "TURNO_AGENDADO":
+        raise EstadoExpedienteInvalido("El expediente no tiene un turno agendado")
+    cita = session.execute(
+        text(
+            """
+            SELECT c.id, c.cupo_id, cu.inicia_en
+            FROM agenda.citas AS c
+            JOIN agenda.cupos AS cu ON cu.id = c.cupo_id
+            WHERE c.expediente_id = CAST(:e AS uuid) AND c.estado = 'ACTIVA'
+            FOR UPDATE OF c
+            """
+        ),
+        {"e": str(expediente_id)},
+    ).mappings().first()
+    if cita is None:
+        raise CitaNoActiva("El expediente no tiene una cita activa")
+    comenzo = cita["inicia_en"] <= ahora_utc
+    if inasistencia and not comenzo:
+        raise MomentoCancelacionInvalido(
+            "La inasistencia solo se registra después de la hora del turno"
+        )
+    if not inasistencia and comenzo:
+        raise MomentoCancelacionInvalido(
+            "El turno ya comenzó; registre la inasistencia en su lugar"
+        )
+    _liberar_cita(
+        session, expediente_id=str(expediente_id), cita_id=str(cita["id"]), ahora_utc=ahora_utc
+    )
+    return {
+        "cita_id": str(cita["id"]),
+        "cupo_id": str(cita["cupo_id"]),
+        "inicia_en": cita["inicia_en"],
+        "inasistencia": inasistencia,
+    }
+
+
+def cancelar_citas_por_cierre(
+    session: Session,
+    *,
+    sede_id: str,
+    dia: Any,
+    ahora: datetime | None = None,
+) -> list[dict[str, Any]]:
+    """Cancela las citas ACTIVAS de una sede en un día cerrado (hora local de la sede).
+
+    Devuelve los expedientes afectados para notificarlos. No hace commit.
+    """
+    ahora_utc = _to_utc(ahora)
+    afectados = session.execute(
+        text(
+            """
+            SELECT c.expediente_id
+            FROM agenda.citas AS c
+            JOIN agenda.cupos AS cu ON cu.id = c.cupo_id
+            JOIN agenda.sedes AS s ON s.id = cu.sede_id
+            WHERE cu.sede_id = CAST(:sede AS uuid) AND c.estado = 'ACTIVA'
+              AND CAST(cu.inicia_en AT TIME ZONE s.zona_horaria AS date) = :dia
+            ORDER BY c.expediente_id
+            """
+        ),
+        {"sede": str(sede_id), "dia": dia},
+    ).scalars().all()
+    canceladas: list[dict[str, Any]] = []
+    for expediente_id in afectados:
+        expediente = session.execute(
+            text(
+                "SELECT estado FROM expedientes.expedientes "
+                "WHERE id = CAST(:id AS uuid) FOR UPDATE"
+            ),
+            {"id": str(expediente_id)},
+        ).first()
+        cita = session.execute(
+            text(
+                """
+                SELECT c.id, c.cupo_id
+                FROM agenda.citas AS c
+                JOIN agenda.cupos AS cu ON cu.id = c.cupo_id
+                JOIN agenda.sedes AS s ON s.id = cu.sede_id
+                WHERE c.expediente_id = CAST(:e AS uuid) AND c.estado = 'ACTIVA'
+                  AND cu.sede_id = CAST(:sede AS uuid)
+                  AND CAST(cu.inicia_en AT TIME ZONE s.zona_horaria AS date) = :dia
+                FOR UPDATE OF c
+                """
+            ),
+            {"e": str(expediente_id), "sede": str(sede_id), "dia": dia},
+        ).mappings().first()
+        if expediente is None or cita is None or expediente[0] != "TURNO_AGENDADO":
+            continue
+        _liberar_cita(
+            session, expediente_id=str(expediente_id), cita_id=str(cita["id"]), ahora_utc=ahora_utc
+        )
+        canceladas.append({"case_id": str(expediente_id), "slot_id": str(cita["cupo_id"])})
+    return canceladas
+
+
+def _dia_habil(session: Session, *, sede_id: str, dia: date) -> bool:
+    """Sin calendario vigente ni respaldo para el año, la agenda responde 422."""
+    try:
+        return es_dia_habil(session, sede_id=sede_id, dia=dia)
+    except CalendarioError as exc:
+        raise AgendaError(str(exc)) from exc
+

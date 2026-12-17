@@ -8,7 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app, store
-from app.memory_backend import NATIONAL_HOLIDAYS_2027
+from app.memory_backend import NATIONAL_HOLIDAYS
 from app.modules.cripto.pki_lab import TestCA, build_profile_for_cas, sign_document
 from app.modules.cripto.profiles import SignatureSchemePolicy
 
@@ -28,7 +28,7 @@ def headers(role, user=None):
 
 def ready(client):
     student, director, uar, external = map(headers, ("estudiante", "director", "uar", "senescyt"))
-    cid = client.post("/cases", json={"career": "Sistemas"}, headers=student).json()["id"]
+    cid = client.post("/cases", json={"career": "Ingeniería en Sistemas"}, headers=student).json()["id"]
     url = "/cases/" + cid
     assert client.post(url + "/review/curricular", json={"approved": True}, headers=director).status_code == 200
     assert client.post(url + "/review/uar", json={"approved": True}, headers=uar).status_code == 200
@@ -45,18 +45,18 @@ def ready(client):
 
 def test_health_and_permissions(client):
     assert client.get("/health").json()["status"] == "ok"
-    cid = client.post("/cases", json={"career": "Sistemas"}, headers=headers("estudiante", "a")).json()["id"]
+    cid = client.post("/cases", json={"career": "Ingeniería en Sistemas"}, headers=headers("estudiante", "a")).json()["id"]
     assert client.get("/cases/" + cid, headers=headers("estudiante", "b")).status_code == 404
     assert client.post("/cases/" + cid + "/documents", json={"kind": "acta", "content": "demo"}, headers=headers("director")).status_code == 403
 
 
 def test_invalid_transition(client):
-    cid = client.post("/cases", json={"career": "Sistemas"}, headers=headers("estudiante")).json()["id"]
+    cid = client.post("/cases", json={"career": "Ingeniería en Sistemas"}, headers=headers("estudiante")).json()["id"]
     assert client.post("/cases/" + cid + "/confirm", headers=headers("uar")).status_code == 409
 
 
 def test_hash_and_external_access(client):
-    cid = client.post("/cases", json={"career": "Sistemas"}, headers=headers("estudiante")).json()["id"]
+    cid = client.post("/cases", json={"career": "Ingeniería en Sistemas"}, headers=headers("estudiante")).json()["id"]
     url = "/cases/" + cid
     client.post(url + "/review/curricular", json={"approved": True}, headers=headers("director"))
     client.post(url + "/review/uar", json={"approved": True}, headers=headers("uar"))
@@ -67,7 +67,7 @@ def test_hash_and_external_access(client):
 def test_booking_and_delivery(client):
     url = ready(client)
     local_day = datetime.now(ZoneInfo("America/Guayaquil")).date() + timedelta(days=1)
-    while local_day.weekday() >= 5 or local_day in NATIONAL_HOLIDAYS_2027:
+    while local_day.weekday() >= 5 or local_day in NATIONAL_HOLIDAYS:
         local_day += timedelta(days=1)
     future = datetime.combine(local_day, time(10, 0), ZoneInfo("America/Guayaquil")).isoformat()
     for slot in ("s1", "s2"):
@@ -100,7 +100,7 @@ def test_schedule_rejects_out_of_hours_weekends_and_national_holidays(client):
 def test_local_closure_blocks_slot(client):
     uar = headers("uar")
     closed_day = date.today() + timedelta(days=1)
-    while closed_day.weekday() >= 5 or closed_day in NATIONAL_HOLIDAYS_2027:
+    while closed_day.weekday() >= 5 or closed_day in NATIONAL_HOLIDAYS:
         closed_day += timedelta(days=1)
     assert client.post("/calendar/closures", json={
         "day": closed_day.isoformat(), "site": "UAR", "reason": "Feriado local"
@@ -117,7 +117,7 @@ def test_family_delivery_requires_uar_certificate_upload(client):
     starts_at = datetime.now(ZoneInfo("America/Guayaquil")).replace(
         hour=10, minute=0, second=0, microsecond=0
     ) + timedelta(days=2)
-    while starts_at.weekday() >= 5 or starts_at.date() in NATIONAL_HOLIDAYS_2027:
+    while starts_at.weekday() >= 5 or starts_at.date() in NATIONAL_HOLIDAYS:
         starts_at += timedelta(days=1)
     assert client.post("/slots", json={
         "id": "family", "site": "UAR", "starts_at": starts_at.isoformat()
@@ -138,8 +138,8 @@ def test_family_delivery_requires_uar_certificate_upload(client):
 
 
 def test_list_cases_respects_role_scope(client):
-    c1 = client.post("/cases", json={"career": "Software"}, headers=headers("estudiante", "est-a")).json()["id"]
-    c2 = client.post("/cases", json={"career": "Civil"}, headers=headers("estudiante", "est-b")).json()["id"]
+    c1 = client.post("/cases", json={"career": "Ingeniería en Sistemas"}, headers=headers("estudiante", "est-a")).json()["id"]
+    c2 = client.post("/cases", json={"career": "Ingeniería Civil"}, headers=headers("estudiante", "est-b")).json()["id"]
 
     est_a_list = client.get("/cases", headers=headers("estudiante", "est-a"))
     assert est_a_list.status_code == 200
@@ -156,7 +156,7 @@ def test_list_cases_respects_role_scope(client):
 def test_provisional_copy_and_audit_verify_in_memory(client):
     est = headers("estudiante")
     uar = headers("uar")
-    cid = client.post("/cases", json={"career": "Software"}, headers=est).json()["id"]
+    cid = client.post("/cases", json={"career": "Ingeniería en Sistemas"}, headers=est).json()["id"]
 
     prov = client.get(f"/cases/{cid}/provisional-copy", headers=est)
     assert prov.status_code == 409
@@ -204,7 +204,7 @@ def test_reverify_pending_resolution_persists_and_promotes_case(client, monkeypa
     assert client.post(f"/crypto-profiles/{profile.profile_id}/activate", headers=approver).status_code == 200
 
     est = headers("estudiante", "est-reverify")
-    cid = client.post("/cases", json={"career": "Software"}, headers=est).json()["id"]
+    cid = client.post("/cases", json={"career": "Ingeniería en Sistemas"}, headers=est).json()["id"]
     assert client.post(f"/cases/{cid}/review/curricular", json={"approved": True}, headers=headers("director")).status_code == 200
     assert client.post(f"/cases/{cid}/review/uar", json={"approved": True}, headers=approver).status_code == 200
     key, cert = ca.issue_signer("Firmante de prueba", algorithm="ECDSA-P256")
@@ -252,3 +252,96 @@ def test_reverify_pending_resolution_persists_and_promotes_case(client, monkeypa
     assert result.json()["state"] == "PENDIENTE_CONFIRMACION_DEMO"
     case = client.get(f"/cases/{cid}", headers=approver).json()
     assert case["documents"][0]["verification_status"] == "VALIDA"
+
+
+def _next_working_day(start=None):
+    day = start or datetime.now(ZoneInfo("America/Guayaquil")).date() + timedelta(days=1)
+    while day.weekday() >= 5 or day in NATIONAL_HOLIDAYS:
+        day += timedelta(days=1)
+    return day
+
+
+def test_catalog_ces_eligibility_and_duplicate_requests(client):
+    uar, student = headers("uar"), headers("estudiante", "cat-a")
+    closed = client.put("/careers/Carrera%20cerrada%20demo", json={"ces_estado": "no_vigente"}, headers=uar)
+    assert closed.status_code == 200 and closed.json()["eligible"] is False
+    assert client.put("/careers/X", json={"ces_estado": "vigente"}, headers=student).status_code == 403
+    assert client.get("/careers", headers=headers("senescyt")).status_code == 403
+    visible = {c["name"] for c in client.get("/careers", headers=student).json()}
+    assert "Ingeniería en Sistemas" in visible and "Carrera cerrada demo" not in visible
+
+    assert client.post("/cases", json={"career": "No existe"}, headers=student).status_code == 422
+    assert client.post("/cases", json={"career": "Carrera cerrada demo"}, headers=student).status_code == 422
+    assert client.post("/cases", json={"career": "Ingeniería Civil"}, headers=student).status_code == 201
+    duplicate = client.post("/cases", json={"career": "Ingeniería Civil"}, headers=student)
+    assert duplicate.status_code == 409 and "solicitud activa" in duplicate.json()["detail"]
+    other = client.post("/cases", json={"career": "Ingeniería Civil"}, headers=headers("estudiante", "cat-b"))
+    assert other.status_code == 201
+
+
+def test_detained_stage_and_resubmit_note(client):
+    student = headers("estudiante")
+    cid = client.post("/cases", json={"career": "Ingeniería en Sistemas"}, headers=student).json()["id"]
+    url = "/cases/" + cid
+    client.post(url + "/review/curricular", json={"approved": False, "reason": "Falta Control"}, headers=headers("director"))
+    assert client.get(url, headers=student).json()["detained_stage"] == "curricular"
+    assert client.get("/cases", headers=student).json()[0]["detained_stage"] == "curricular"
+    resubmitted = client.post(url + "/resubmit", json={"note": "Ya aprobé Control"}, headers=student)
+    assert resubmitted.status_code == 200 and resubmitted.json()["detained_stage"] is None
+    history = client.get(url, headers=headers("uar")).json()["history"]
+    assert history[-1]["action"] == "reingreso" and history[-1]["nota"] == "Ya aprobé Control"
+
+
+def test_cancel_appointment_and_no_show_rules(client):
+    url = ready(client)
+    starts_at = datetime.combine(_next_working_day(), time(10, 0), ZoneInfo("America/Guayaquil"))
+    assert client.post("/slots", json={"id": "c1", "site": "UAR", "starts_at": starts_at.isoformat()}, headers=headers("uar")).status_code == 201
+    assert client.post(url + "/appointment", json={"slot_id": "c1"}, headers=headers("estudiante")).status_code == 200
+    body = {"reason": "No puedo asistir"}
+    assert client.post(url + "/appointment/cancel", json={**body, "no_show": True}, headers=headers("estudiante")).status_code == 403
+    assert client.post(url + "/appointment/cancel", json={**body, "no_show": True}, headers=headers("uar")).status_code == 409
+    cancelled = client.post(url + "/appointment/cancel", json=body, headers=headers("estudiante"))
+    assert cancelled.status_code == 200
+    assert cancelled.json()["state"] == "LISTO_PARA_RETIRO" and cancelled.json()["appointment"] is None
+    assert [s["id"] for s in client.get("/slots", headers=headers("estudiante")).json()] == ["c1"]
+    assert client.post(url + "/appointment/cancel", json=body, headers=headers("estudiante")).status_code == 409
+
+    # Turno ya ocurrido: solo cabe registrar la inasistencia.
+    assert client.post(url + "/appointment", json={"slot_id": "c1"}, headers=headers("estudiante")).status_code == 200
+    store.slots["c1"]["starts_at"] = datetime.now(timezone.utc) - timedelta(minutes=5)
+    assert client.post(url + "/appointment/cancel", json=body, headers=headers("estudiante")).status_code == 409
+    no_show = client.post(url + "/appointment/cancel", json={"reason": "No se presentó", "no_show": True}, headers=headers("uar"))
+    assert no_show.status_code == 200 and no_show.json()["history"][-1]["action"] == "inasistencia"
+
+
+def test_closure_cancels_existing_appointments(client):
+    url = ready(client)
+    day = _next_working_day()
+    starts_at = datetime.combine(day, time(9, 0), ZoneInfo("America/Guayaquil"))
+    client.post("/slots", json={"id": "k1", "site": "UAR", "starts_at": starts_at.isoformat()}, headers=headers("uar"))
+    client.post(url + "/appointment", json={"slot_id": "k1"}, headers=headers("estudiante"))
+    closure = client.post("/calendar/closures", json={"day": day.isoformat(), "site": "UAR", "reason": "Corte de luz"}, headers=headers("uar"))
+    assert closure.status_code == 201
+    assert closure.json()["cancelled_appointments"] == [{"case_id": url.rsplit("/", 1)[1], "slot_id": "k1"}]
+    case = client.get(url, headers=headers("uar")).json()
+    assert case["state"] == "LISTO_PARA_RETIRO"
+    assert [h["action"] for h in case["history"][-2:]] == ["cita_cancelada", "aviso_simulado"]
+    assert {"day": day.isoformat(), "site": "UAR", "reason": "Corte de luz", "fuente": "manual"} in client.get("/calendar/closures", headers=headers("uar")).json()
+    assert client.get("/calendar/closures", headers=headers("estudiante")).status_code == 403
+
+
+def test_pdf_uploads_require_pdf_signature(client):
+    student = headers("estudiante")
+    cid = client.post("/cases", json={"career": "Ingeniería en Sistemas"}, headers=student).json()["id"]
+    url = "/cases/" + cid
+    client.post(url + "/review/curricular", json={"approved": True}, headers=headers("director"))
+    client.post(url + "/review/uar", json={"approved": True}, headers=headers("uar"))
+    fake = {"kind": "resolucion", "content": "no soy un pdf", "media_type": "application/pdf"}
+    response = client.post(url + "/documents", json=fake, headers=headers("senescyt"))
+    assert response.status_code == 422 and "%PDF-" in response.text
+
+
+def test_slots_need_a_holiday_calendar_for_the_year(client):
+    starts_at = datetime(2029, 5, 28, 10, 0, tzinfo=ZoneInfo("America/Guayaquil"))
+    response = client.post("/slots", json={"id": "y2029", "site": "UAR", "starts_at": starts_at.isoformat()}, headers=headers("uar"))
+    assert response.status_code == 422 and "2029" in response.json()["detail"]

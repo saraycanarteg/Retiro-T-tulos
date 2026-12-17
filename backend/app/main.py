@@ -18,6 +18,7 @@ from pydantic import AliasChoices, BaseModel, Field, field_validator, model_vali
 from .domain import Store
 from .memory_backend import MemoryBackend
 from .modules.almacenamiento.storage import DocumentStorage
+from .modules.catalogo import EstadoCES
 from .modules.cripto.profiles import CryptoProfile
 from .modules.cripto.verifier import SignatureBundle
 from .modules.criptografia.verificacion import (
@@ -63,6 +64,19 @@ class Decision(BaseModel):
         return value.strip()
 
 
+class Resubmission(BaseModel):
+    note: str = Field(
+        default="",
+        max_length=500,
+        description="Qué corrigió el estudiante; se registra en la auditoría del expediente.",
+    )
+
+    @field_validator("note")
+    @classmethod
+    def note_limpia(cls, value: str) -> str:
+        return value.strip()
+
+
 class Upload(BaseModel):
     kind: Literal["certificado", "libro", "acta", "nomina", "resolucion"]
     content: str | None = Field(default=None, min_length=1, max_length=1000000)
@@ -89,6 +103,8 @@ class Upload(BaseModel):
                 raise ValueError("content_base64 inválido") from exc
             if not decoded:
                 raise ValueError("content_base64 no puede estar vacío")
+        if self.media_type == "application/pdf" and not self.raw_bytes().startswith(b"%PDF-"):
+            raise ValueError("El documento declarado como PDF no es un PDF válido (%PDF-)")
         return self
 
     def raw_bytes(self) -> bytes:
@@ -134,6 +150,19 @@ class Booking(BaseModel):
     @classmethod
     def reason_limpio(cls, value: str) -> str:
         return value.strip()
+
+
+class AppointmentCancel(BaseModel):
+    reason: str = Field(min_length=1, max_length=500)
+    no_show: bool = Field(
+        default=False,
+        description="True registra inasistencia (solo UAR, después de la hora del turno).",
+    )
+
+    @field_validator("reason")
+    @classmethod
+    def reason_no_vacio(cls, value: str) -> str:
+        return _required_text(value, "reason")
 
 
 class Delivery(BaseModel):
@@ -265,6 +294,12 @@ class SiteConfig(BaseModel):
 
 class CareerDirector(BaseModel):
     director_id: UUID
+
+
+class CareerUpsert(BaseModel):
+    ces_estado: EstadoCES = Field(
+        description="Estado CES: solo 'vigente' y 'no_vigente_habilitado' admiten solicitudes."
+    )
 
 
 class FeriadoInput(BaseModel):
@@ -496,8 +531,8 @@ def create_app(
         return backend.review(user, case_id, stage, data)
 
     @application.post("/cases/{case_id}/resubmit")
-    def resubmit(case_id: str, user: Current):
-        return backend.resubmit_case(user, case_id)
+    def resubmit(case_id: str, user: Current, data: Resubmission | None = None):
+        return backend.resubmit_case(user, case_id, data.note if data else "")
 
     @application.post("/cases/{case_id}/documents", status_code=201)
     def upload(case_id: str, data: Upload, user: Current):
@@ -553,9 +588,29 @@ def create_app(
     def upsert_site(data: SiteConfig, user: Current):
         return backend.upsert_site(user, data)
 
+    @application.get("/careers")
+    def list_careers(user: Current):
+        return backend.list_careers(user)
+
+    @application.put("/careers/{career_name}")
+    def upsert_career(career_name: str, data: CareerUpsert, user: Current):
+        return backend.upsert_career(user, career_name, data)
+
+    @application.get("/directors")
+    def list_directors(user: Current):
+        return backend.list_directors(user)
+
+    @application.get("/sites")
+    def list_sites(user: Current):
+        return backend.list_sites(user)
+
     @application.put("/careers/{career_name}/director")
     def assign_director(career_name: str, data: CareerDirector, user: Current):
         return backend.assign_director(user, career_name, data)
+
+    @application.get("/calendar/versions")
+    def list_calendar_versions(user: Current):
+        return backend.list_calendar_versions(user)
 
     @application.post("/calendar/versions", status_code=201)
     def create_calendar_version(data: CalendarVersionCreate, user: Current):
@@ -569,6 +624,10 @@ def create_app(
     def add_slot(data: Slot, user: Current):
         return backend.add_slot(user, data)
 
+    @application.get("/calendar/closures")
+    def list_closures(user: Current):
+        return backend.list_closures(user)
+
     @application.post("/calendar/closures", status_code=201)
     def add_closure(data: Closure, user: Current):
         return backend.add_closure(user, data)
@@ -580,6 +639,10 @@ def create_app(
     @application.post("/cases/{case_id}/appointment")
     def book(case_id: str, data: Booking, user: Current):
         return backend.book(user, case_id, data)
+
+    @application.post("/cases/{case_id}/appointment/cancel")
+    def cancel_appointment(case_id: str, data: AppointmentCancel, user: Current):
+        return backend.cancel_appointment(user, case_id, data)
 
     @application.post("/cases/{case_id}/deliver")
     def deliver(case_id: str, data: Delivery, user: Current):

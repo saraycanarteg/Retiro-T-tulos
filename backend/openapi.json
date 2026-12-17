@@ -360,6 +360,23 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/Resubmission"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Data"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -729,6 +746,20 @@
       }
     },
     "/sites": {
+      "get": {
+        "summary": "List Sites",
+        "operationId": "list_sites_sites_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      },
       "post": {
         "summary": "Upsert Site",
         "operationId": "upsert_site_sites_post",
@@ -758,6 +789,85 @@
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
                 }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/careers": {
+      "get": {
+        "summary": "List Careers",
+        "operationId": "list_careers_careers_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/careers/{career_name}": {
+      "put": {
+        "summary": "Upsert Career",
+        "operationId": "upsert_career_careers__career_name__put",
+        "parameters": [
+          {
+            "name": "career_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Career Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CareerUpsert"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/directors": {
+      "get": {
+        "summary": "List Directors",
+        "operationId": "list_directors_directors_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
               }
             }
           }
@@ -812,6 +922,20 @@
       }
     },
     "/calendar/versions": {
+      "get": {
+        "summary": "List Calendar Versions",
+        "operationId": "list_calendar_versions_calendar_versions_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      },
       "post": {
         "summary": "Create Calendar Version",
         "operationId": "create_calendar_version_calendar_versions_post",
@@ -935,6 +1059,20 @@
       }
     },
     "/calendar/closures": {
+      "get": {
+        "summary": "List Closures",
+        "operationId": "list_closures_calendar_closures_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      },
       "post": {
         "summary": "Add Closure",
         "operationId": "add_closure_calendar_closures_post",
@@ -991,6 +1129,53 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/Booking"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/cases/{case_id}/appointment/cancel": {
+      "post": {
+        "summary": "Cancel Appointment",
+        "operationId": "cancel_appointment_cases__case_id__appointment_cancel_post",
+        "parameters": [
+          {
+            "name": "case_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Case Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AppointmentCancel"
               }
             }
           }
@@ -1114,6 +1299,27 @@
   },
   "components": {
     "schemas": {
+      "AppointmentCancel": {
+        "properties": {
+          "reason": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Reason"
+          },
+          "no_show": {
+            "type": "boolean",
+            "title": "No Show",
+            "description": "True registra inasistencia (solo UAR, después de la hora del turno).",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "title": "AppointmentCancel"
+      },
       "Booking": {
         "properties": {
           "slot_id": {
@@ -1175,6 +1381,25 @@
           "director_id"
         ],
         "title": "CareerDirector"
+      },
+      "CareerUpsert": {
+        "properties": {
+          "ces_estado": {
+            "type": "string",
+            "enum": [
+              "vigente",
+              "no_vigente_habilitado",
+              "no_vigente"
+            ],
+            "title": "Ces Estado",
+            "description": "Estado CES: solo 'vigente' y 'no_vigente_habilitado' admiten solicitudes."
+          }
+        },
+        "type": "object",
+        "required": [
+          "ces_estado"
+        ],
+        "title": "CareerUpsert"
       },
       "Closure": {
         "properties": {
@@ -1599,6 +1824,19 @@
           "career"
         ],
         "title": "Request"
+      },
+      "Resubmission": {
+        "properties": {
+          "note": {
+            "type": "string",
+            "maxLength": 500,
+            "title": "Note",
+            "description": "Qué corrigió el estudiante; se registra en la auditoría del expediente.",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "title": "Resubmission"
       },
       "RevocationPolicy": {
         "properties": {

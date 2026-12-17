@@ -44,6 +44,7 @@ def _login(client: TestClient, usuario: str) -> dict[str, str]:
 
 
 def _advance_to_legalizacion(client, est_h, dir_h, dir_id, uar_h, career="Ingeniería en Sistemas") -> str:
+    # Asignar el director registra la carrera en el catálogo antes de solicitar.
     assert (
         client.put(
             f"/careers/{career}/director",

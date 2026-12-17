@@ -16,6 +16,21 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+# Respaldo nacional 2026, con los traslados de la LOSEP reformada (domingo → lunes).
+FERIADOS_NACIONALES_2026: tuple[tuple[date, str], ...] = (
+    (date(2026, 1, 1), "Año Nuevo"),
+    (date(2026, 2, 16), "Carnaval"),
+    (date(2026, 2, 17), "Carnaval"),
+    (date(2026, 4, 3), "Viernes Santo"),
+    (date(2026, 5, 1), "Día del Trabajo"),
+    (date(2026, 5, 25), "Batalla de Pichincha (traslado)"),
+    (date(2026, 8, 10), "Primer Grito de Independencia"),
+    (date(2026, 10, 9), "Independencia de Guayaquil"),
+    (date(2026, 11, 2), "Día de los Difuntos"),
+    (date(2026, 11, 3), "Independencia de Cuenca"),
+    (date(2026, 12, 25), "Navidad"),
+)
+
 # Calendario oficial nacional 2027 (Ministerio de Producción, 2025-2030).
 FERIADOS_NACIONALES_2027: tuple[tuple[date, str], ...] = (
     (date(2027, 1, 1), "Año Nuevo"),
@@ -30,6 +45,19 @@ FERIADOS_NACIONALES_2027: tuple[tuple[date, str], ...] = (
     (date(2027, 11, 2), "Independencia de Cuenca"),
     (date(2027, 12, 25), "Navidad"),
 )
+
+# Años con respaldo integrado. Un año sin respaldo exige publicar su calendario
+# antes de abrir cupos: así un feriado nunca queda agendable por omisión.
+FERIADOS_NACIONALES_RESPALDO: dict[int, tuple[tuple[date, str], ...]] = {
+    2026: FERIADOS_NACIONALES_2026,
+    2027: FERIADOS_NACIONALES_2027,
+}
+
+
+def feriados_respaldo(anio: int) -> frozenset[date] | None:
+    """Fechas nacionales de respaldo del año, o None si no hay respaldo integrado."""
+    filas = FERIADOS_NACIONALES_RESPALDO.get(anio)
+    return None if filas is None else frozenset(fecha for fecha, _ in filas)
 
 
 class CalendarioError(ValueError):
@@ -50,6 +78,10 @@ class SedeNoEncontrada(CalendarioError):
 
 class FechaNoHabilitada(CalendarioError):
     pass
+
+
+class CalendarioNoDisponible(CalendarioError):
+    """No hay versión vigente ni respaldo integrado para el año consultado."""
 
 
 def feriados_nacionales_2027() -> list[dict[str, Any]]:
@@ -322,7 +354,8 @@ def es_dia_habil(session: Session, *, sede_id: str, dia: date) -> bool:
     - Cierre puntual en agenda.cierres para (día, sede): falso.
     - Si existe versión vigente del año: consulta feriados nacionales, locales de
       la provincia/cantón de la sede y cierres institucionales de la sede.
-    - Si no existe versión vigente y el año es 2027: usa el respaldo nacional 2027.
+    - Si no existe versión vigente: usa el respaldo nacional integrado del año
+      (2026 y 2027); sin respaldo lanza CalendarioNoDisponible (fail-closed).
     """
     if not isinstance(dia, date) or isinstance(dia, datetime):
         raise ValueError("dia debe ser date")
@@ -352,9 +385,13 @@ def es_dia_habil(session: Session, *, sede_id: str, dia: date) -> bool:
         {"anio": dia.year},
     ).first()
     if version is None:
-        if dia.year == 2027:
-            return dia not in {fecha for fecha, _ in FERIADOS_NACIONALES_2027}
-        return True
+        respaldo = feriados_respaldo(dia.year)
+        if respaldo is None:
+            raise CalendarioNoDisponible(
+                f"No hay calendario de feriados vigente para {dia.year}; "
+                "publíquelo antes de ofrecer turnos en ese año"
+            )
+        return dia not in respaldo
 
     rows = session.execute(
         text(
@@ -386,6 +423,35 @@ def es_dia_habil(session: Session, *, sede_id: str, dia: date) -> bool:
         if f["ambito"] == "sede" and str(f["sede_id"]) == str(sede["id"]):
             return False
     return True
+
+
+def listar_versiones_calendario(session: Session) -> list[dict[str, Any]]:
+    """Versiones (borrador/vigente/reemplazado) con su número de feriados."""
+    rows = session.execute(
+        text(
+            """
+            SELECT v.id, v.anio, v.version, v.estado, v.fuente, v.creado_en,
+                   v.publicado_en, COUNT(f.id) AS feriados
+            FROM agenda.calendario_versiones v
+            LEFT JOIN agenda.feriados f ON f.version_id = v.id
+            GROUP BY v.id
+            ORDER BY v.anio DESC, v.version DESC
+            """
+        )
+    ).mappings().all()
+    return [
+        {
+            "id": str(r["id"]),
+            "anio": r["anio"],
+            "version": r["version"],
+            "estado": r["estado"],
+            "fuente": r["fuente"],
+            "feriados": int(r["feriados"]),
+            "creado_en": r["creado_en"].isoformat() if r["creado_en"] else None,
+            "publicado_en": r["publicado_en"].isoformat() if r["publicado_en"] else None,
+        }
+        for r in rows
+    ]
 
 
 def listar_feriados_vigentes(session: Session, anio: int) -> list[dict[str, Any]]:

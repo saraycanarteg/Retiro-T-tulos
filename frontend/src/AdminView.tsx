@@ -1,7 +1,8 @@
-import { type FormEvent, type ReactNode, useState } from 'react';
-import { Activity, Building2, CalendarCheck, CalendarDays, CalendarX, CheckCircle2, ClipboardCheck,
-  FileCheck2, type LucideIcon, ShieldCheck, ShieldPlus } from 'lucide-react';
-import { type Call, errorMessage } from './api';
+import { type FormEvent, type ReactNode, useEffect, useState } from 'react';
+import { Activity, BookOpen, Building2, CalendarCheck, CalendarDays, CalendarX, CheckCircle2, ClipboardCheck,
+  FileCheck2, GraduationCap, type LucideIcon, ShieldCheck, ShieldPlus } from 'lucide-react';
+import { asList, type Call, errorMessage } from './api';
+import { type Career, cesNames, type CesStatus, prettyDate } from './domain';
 import { AnchorFields, digests, HolidayFields, readAnchor, readHoliday, readScheme, SchemeFields, useRows } from './AdminFields';
 
 type Work = (fields: FormData) => Promise<string | void>;
@@ -59,14 +60,44 @@ function Field({ name, label, maxLength = 200, optional = false, initial = '' }:
   return <label>{label}<input className="form-control" name={name} required={!optional} maxLength={maxLength} defaultValue={initial}/></label>;
 }
 
-type CalendarVersion = { id: string; anio: number; version: number; estado: string };
-type SavedSite = { id: string; nombre: string };
+type CalendarVersion = {
+  id: string; anio: number; version: number; estado: string;
+  fuente?: string; feriados?: number; publicado_en?: string | null;
+};
+type SavedSite = { id: string; nombre: string; hora_apertura?: string; hora_cierre?: string };
+type Closure = { day: string; site: string; reason: string; fuente: string };
+type ClosureResult = { cancelled_appointments?: { case_id: string; slot_id: string }[] };
+
+/** Lee un listado administrativo; si falla, deja la lista vacía y devuelve el motivo. */
+function useListing<T>(call: Call, path: string): [T[], () => Promise<void>, string] {
+  const [items, setItems] = useState<T[]>([]);
+  const [error, setError] = useState('');
+  const load = async () => {
+    try { setItems(asList<T>(await call<unknown>(path))); setError(''); }
+    catch (cause) { setError(errorMessage(cause, 'No se pudo cargar el listado.')); }
+  };
+  useEffect(() => { void load(); }, [path]);
+  return [items, load, error];
+}
+
+function Listing({ error, empty, head, rows }: Readonly<{
+  error: string; empty: string; head: string[]; rows: ReactNode[][];
+}>) {
+  if (error) return <p className="alert error-alert" role="alert">{error}</p>;
+  if (!rows.length) return <div className="empty-inline">{empty}</div>;
+  return <div className="table-wrap"><table>
+    <thead><tr>{head.map(label => <th key={label}>{label}</th>)}</tr></thead>
+    <tbody>{rows.map((cells, row) => <tr key={row}>{cells.map((cell, index) => <td key={index}>{cell}</td>)}</tr>)}</tbody>
+  </table></div>;
+}
 
 export function CalendarAdmin({ call }: Readonly<{ call: Call }>) {
   const [version, setVersion] = useState<CalendarVersion | null>(null);
   const [publishId, setPublishId] = useState('');
   const [year, setYear] = useState(String(new Date().getFullYear()));
-  const [sites, setSites] = useState<SavedSite[]>([]);
+  const [sites, reloadSites, sitesError] = useListing<SavedSite>(call, '/sites');
+  const [closures, reloadClosures, closuresError] = useListing<Closure>(call, '/calendar/closures');
+  const [versions, reloadVersions, versionsError] = useListing<CalendarVersion>(call, '/calendar/versions');
   const holidays = useRows([]);
   return <div className="admin-workspace"><div className="admin-grid">
     <AdminCard title="Sedes de retiro" tour="site" icon={Building2}
@@ -76,7 +107,7 @@ export function CalendarAdmin({ call }: Readonly<{ call: Call }>) {
           nombre: value(fields, 'nombre'), provincia: value(fields, 'provincia'), canton: value(fields, 'canton'),
           zona_horaria: value(fields, 'zona'), hora_apertura: value(fields, 'apertura'), hora_cierre: value(fields, 'cierre'),
         });
-        setSites(current => [...current.filter(item => item.id !== site.id), site]);
+        await reloadSites();
         return `Sede guardada. ID: ${site.id}`;
       }}>
         <div className="admin-inline">
@@ -93,14 +124,21 @@ export function CalendarAdmin({ call }: Readonly<{ call: Call }>) {
           <label>Cierre<input className="form-control" type="time" name="cierre" min="07:01" max="16:00" defaultValue="16:00" required/></label>
         </div>
       </ActionForm>
+      <h3 className="subheading">Sedes registradas</h3>
+      <Listing error={sitesError} empty="Todavía no hay sedes registradas." head={['Sede', 'Horario', 'ID']}
+        rows={sites.map(site => [site.nombre, site.hora_apertura && site.hora_cierre ? `${site.hora_apertura.slice(0, 5)}–${site.hora_cierre.slice(0, 5)}` : '—', <span className="case-id" key="id">{site.id}</span>])}/>
     </AdminCard>
     <AdminCard title="Cierres de sede" tour="closure" icon={CalendarX}
       description="Bloquea un día de atención en una sede.">
       <ActionForm label="Registrar cierre" run={async fields => {
-        await call('/calendar/closures', {
+        const result = await call<ClosureResult>('/calendar/closures', {
           day: value(fields, 'day'), site: value(fields, 'site'), reason: value(fields, 'reason'), fuente: value(fields, 'fuente'),
         });
-        return 'Cierre registrado.';
+        await reloadClosures();
+        const cancelled = result?.cancelled_appointments?.length ?? 0;
+        return cancelled
+          ? `Cierre registrado. Se cancelaron ${cancelled} turno(s) de ese día y se avisó a los estudiantes para que reagenden.`
+          : 'Cierre registrado.';
       }}>
         <div className="admin-inline">
           <Field name="site" label="Nombre de la sede" maxLength={120}/>
@@ -111,6 +149,9 @@ export function CalendarAdmin({ call }: Readonly<{ call: Call }>) {
           <Field name="fuente" label="Fuente" initial="manual"/>
         </div>
       </ActionForm>
+      <h3 className="subheading">Próximos cierres</h3>
+      <Listing error={closuresError} empty="No hay cierres programados." head={['Día', 'Sede', 'Motivo']}
+        rows={closures.map(item => [item.day, item.site, item.reason])}/>
     </AdminCard>
     <AdminCard title="Nueva versión de calendario" tour="calendar-draft" icon={CalendarDays} width="wide"
       description="Prepara un borrador anual con los feriados que aplicará la agenda.">
@@ -120,6 +161,7 @@ export function CalendarAdmin({ call }: Readonly<{ call: Call }>) {
         });
         setVersion(result);
         setPublishId(result.id);
+        await reloadVersions();
         return 'Borrador creado. Ya puedes publicarlo desde esta pantalla.';
       }}>
         <div className="admin-inline">
@@ -135,12 +177,46 @@ export function CalendarAdmin({ call }: Readonly<{ call: Call }>) {
       <ActionForm label="Publicar versión" run={async () => {
         const result = await call<CalendarVersion>(`/calendar/versions/${publishId.trim()}/publish`, {});
         setVersion(result);
+        await reloadVersions();
         return `Versión ${result.version} del año ${result.anio} publicada.`;
       }}>
         <label>ID de la versión<input className="form-control" value={publishId} onChange={event => setPublishId(event.target.value)} required/></label>
         {version && <p className="field-hint">{version.anio} · Versión {version.version} · {version.estado}</p>}
         <label><input type="checkbox" required/> Confirmo la publicación de esta versión.</label>
       </ActionForm>
+    </AdminCard>
+    <AdminCard title="Versiones de calendario" tour="calendar-versions" icon={CalendarDays} width="full"
+      description="Sin una versión vigente, la agenda solo acepta turnos en los años con feriados nacionales de respaldo.">
+      <Listing error={versionsError} empty="No hay versiones registradas." head={['Año', 'Versión', 'Estado', 'Feriados', 'Fuente', 'Publicada', '']}
+        rows={versions.map(item => [item.anio, item.version, item.estado, item.feriados ?? '—', item.fuente ?? '—', prettyDate(item.publicado_en),
+          item.estado === 'borrador'
+            ? <button type="button" className="text-button" key="pick" onClick={() => { setPublishId(item.id); setVersion(item); }}>Elegir para publicar</button>
+            : null])}/>
+    </AdminCard>
+  </div></div>;
+}
+
+export function CareerAdmin({ call }: Readonly<{ call: Call }>) {
+  const [careers, reload, error] = useListing<Career>(call, '/careers');
+  return <div className="admin-workspace"><div className="admin-grid">
+    <AdminCard title="Registrar o actualizar carrera" tour="careers" icon={BookOpen} width="narrow"
+      description="Usa el nombre exacto de la carrera. Si ya existe, se actualiza su estado CES.">
+      <ActionForm label="Guardar carrera" run={async fields => {
+        const saved = await call<Career>(`/careers/${encodeURIComponent(value(fields, 'career'))}`, { ces_estado: value(fields, 'ces') }, 'PUT');
+        await reload();
+        return `${saved.name}: ${cesNames[saved.ces_estado] ?? saved.ces_estado}.`;
+      }}>
+        <Field name="career" label="Nombre de la carrera" maxLength={120}/>
+        <label>Estado CES<select className="form-control" name="ces" defaultValue="vigente">
+          {(Object.keys(cesNames) as CesStatus[]).map(status => <option key={status} value={status}>{cesNames[status]}</option>)}
+        </select></label>
+        <p className="field-hint">Solo las carreras vigentes o no vigentes habilitadas admiten solicitudes de título (RRA ESPE art. 247).</p>
+      </ActionForm>
+    </AdminCard>
+    <AdminCard title="Catálogo de carreras" tour="career-list" icon={GraduationCap} width="wide"
+      description="Carreras registradas, su habilitación y el director que revisa la malla.">
+      <Listing error={error} empty="No hay carreras registradas." head={['Carrera', 'Estado CES', 'Admite solicitudes', 'Director']}
+        rows={careers.map(item => [item.name, cesNames[item.ces_estado] ?? item.ces_estado, item.eligible === false ? 'No' : 'Sí', item.director_username ?? 'Sin asignar'])}/>
     </AdminCard>
   </div></div>;
 }

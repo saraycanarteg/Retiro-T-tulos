@@ -1,4 +1,5 @@
 from hashlib import sha256
+from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
@@ -19,8 +20,10 @@ def headers(role):
 ])
 def test_resolucion_sin_verificacion_valida_no_confirma(options, expected_status):
     with TestClient(create_app(demo=True)) as client:
-        student, director, uar, external = map(headers, ("estudiante", "director", "uar", "senescyt"))
-        cid = client.post("/cases", json={"career": "Sistemas"}, headers=student).json()["id"]
+        director, uar, external = map(headers, ("director", "uar", "senescyt"))
+        # Un estudiante por caso: el almacén demo es compartido y no admite duplicados activos.
+        student = {"X-Demo-User": f"estudiante-{uuid4()}", "X-Demo-Role": "estudiante"}
+        cid = client.post("/cases", json={"career": "Ingeniería en Sistemas"}, headers=student).json()["id"]
         url = f"/cases/{cid}"
         assert client.post(url + "/review/curricular", json={"approved": True}, headers=director).status_code == 200
         assert client.post(url + "/review/uar", json={"approved": True}, headers=uar).status_code == 200
