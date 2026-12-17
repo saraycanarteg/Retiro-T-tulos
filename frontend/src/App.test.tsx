@@ -198,7 +198,7 @@ test('administración UAR: crea un perfil desde campos y permite activarlo y rev
     await user.selectOptions(screen.getByLabelText('Acción para perfil-demo'), action);
     await user.click(screen.getByLabelText(/Confirmo el cambio de estado/));
     await user.click(await button('Aplicar cambio'));
-    await screen.findByText(`Versión 1.0.0 · ${action === 'activate' ? 'active' : 'revoked'}`);
+    await screen.findByText(action === 'activate' ? 'Activo' : 'Revocado', { exact: true });
   }
   expect(posts().slice(1).map(item => item.path)).toEqual([
     '/crypto-profiles/perfil-demo/activate', '/crypto-profiles/perfil-demo/revoke',
