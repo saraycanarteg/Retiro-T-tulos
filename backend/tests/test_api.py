@@ -290,6 +290,13 @@ def test_detained_stage_and_resubmit_note(client):
     assert resubmitted.status_code == 200 and resubmitted.json()["detained_stage"] is None
     history = client.get(url, headers=headers("uar")).json()["history"]
     assert history[-1]["action"] == "reingreso" and history[-1]["nota"] == "Ya aprobé Control"
+    # El director recibe el reingreso con la nota y el motivo anterior; el estudiante no.
+    pending = client.get(url, headers=headers("director")).json()["resubmission"]
+    assert pending["stage"] == "curricular" and pending["note"] == "Ya aprobé Control"
+    assert pending["previous_reason"] == "Falta Control" and pending["at"]
+    assert "resubmission" not in client.get(url, headers=student).json()
+    client.post(url + "/review/curricular", json={"approved": True}, headers=headers("director"))
+    assert "resubmission" not in client.get(url, headers=headers("uar")).json()
 
 
 def test_cancel_appointment_and_no_show_rules(client):
@@ -303,15 +310,22 @@ def test_cancel_appointment_and_no_show_rules(client):
     cancelled = client.post(url + "/appointment/cancel", json=body, headers=headers("estudiante"))
     assert cancelled.status_code == 200
     assert cancelled.json()["state"] == "LISTO_PARA_RETIRO" and cancelled.json()["appointment"] is None
+    assert cancelled.json()["last_cancellation"]["kind"] == "estudiante"
+    assert cancelled.json()["last_cancellation"]["reason"] == "No puedo asistir"
     assert [s["id"] for s in client.get("/slots", headers=headers("estudiante")).json()] == ["c1"]
     assert client.post(url + "/appointment/cancel", json=body, headers=headers("estudiante")).status_code == 409
 
     # Turno ya ocurrido: solo cabe registrar la inasistencia.
     assert client.post(url + "/appointment", json={"slot_id": "c1"}, headers=headers("estudiante")).status_code == 200
     store.slots["c1"]["starts_at"] = datetime.now(timezone.utc) - timedelta(minutes=5)
-    assert client.post(url + "/appointment/cancel", json=body, headers=headers("estudiante")).status_code == 409
+    late = client.post(url + "/appointment/cancel", json=body, headers=headers("estudiante"))
+    assert late.status_code == 409 and "la UAR registrará la inasistencia" in late.json()["detail"]
+    late_uar = client.post(url + "/appointment/cancel", json=body, headers=headers("uar"))
+    assert late_uar.status_code == 409 and "registre la inasistencia" in late_uar.json()["detail"]
     no_show = client.post(url + "/appointment/cancel", json={"reason": "No se presentó", "no_show": True}, headers=headers("uar"))
     assert no_show.status_code == 200 and no_show.json()["history"][-1]["action"] == "inasistencia"
+    seen = client.get(url, headers=headers("estudiante")).json()["last_cancellation"]
+    assert seen["kind"] == "inasistencia" and seen["reason"] == "No se presentó"
 
 
 def test_closure_cancels_existing_appointments(client):
@@ -320,12 +334,22 @@ def test_closure_cancels_existing_appointments(client):
     starts_at = datetime.combine(day, time(9, 0), ZoneInfo("America/Guayaquil"))
     client.post("/slots", json={"id": "k1", "site": "UAR", "starts_at": starts_at.isoformat()}, headers=headers("uar"))
     client.post(url + "/appointment", json={"slot_id": "k1"}, headers=headers("estudiante"))
+    # La vista previa cuenta los turnos sin cancelarlos y avisa si la sede no existe.
+    target = {"day": day.isoformat(), "site": "UAR"}
+    preview = client.post("/calendar/closures/preview", json=target, headers=headers("uar"))
+    assert preview.status_code == 200 and preview.json()["appointments"] == 1 and preview.json()["known_site"] is True
+    assert client.get(url, headers=headers("uar")).json()["state"] == "TURNO_AGENDADO"
+    typo = client.post("/calendar/closures/preview", json={**target, "site": "UAR Matriz"}, headers=headers("uar")).json()
+    assert typo["known_site"] is False and typo["appointments"] == 0
+    assert client.post("/calendar/closures/preview", json=target, headers=headers("estudiante")).status_code == 403
     closure = client.post("/calendar/closures", json={"day": day.isoformat(), "site": "UAR", "reason": "Corte de luz"}, headers=headers("uar"))
     assert closure.status_code == 201
     assert closure.json()["cancelled_appointments"] == [{"case_id": url.rsplit("/", 1)[1], "slot_id": "k1"}]
     case = client.get(url, headers=headers("uar")).json()
     assert case["state"] == "LISTO_PARA_RETIRO"
     assert [h["action"] for h in case["history"][-2:]] == ["cita_cancelada", "aviso_simulado"]
+    notice = client.get(url, headers=headers("estudiante")).json()["last_cancellation"]
+    assert notice["kind"] == "cierre" and notice["reason"] == "Cierre de sede: Corte de luz"
     assert {"day": day.isoformat(), "site": "UAR", "reason": "Corte de luz", "fuente": "manual"} in client.get("/calendar/closures", headers=headers("uar")).json()
     assert client.get("/calendar/closures", headers=headers("estudiante")).status_code == 403
 
@@ -345,3 +369,9 @@ def test_slots_need_a_holiday_calendar_for_the_year(client):
     starts_at = datetime(2029, 5, 28, 10, 0, tzinfo=ZoneInfo("America/Guayaquil"))
     response = client.post("/slots", json={"id": "y2029", "site": "UAR", "starts_at": starts_at.isoformat()}, headers=headers("uar"))
     assert response.status_code == 422 and "2029" in response.json()["detail"]
+
+
+def test_memory_lists_demo_director_for_assignment(client):
+    directors = client.get("/directors", headers=headers("uar")).json()
+    assert {"id": "director-demo", "username": "director-demo", "display_name": "director-demo"} in directors
+    assert client.get("/directors", headers=headers("estudiante")).status_code == 403

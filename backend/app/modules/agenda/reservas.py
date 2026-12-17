@@ -346,7 +346,17 @@ class CitaNoActiva(AgendaError):
 
 
 class MomentoCancelacionInvalido(AgendaError):
-    pass
+    """`para_estudiante` explica el rechazo sin pedirle una acción de la UAR."""
+
+    def __init__(self, mensaje: str, *, para_estudiante: str | None = None) -> None:
+        super().__init__(mensaje)
+        self.para_estudiante = para_estudiante or mensaje
+
+
+MENSAJE_TURNO_INICIADO_ESTUDIANTE = (
+    "Tu turno ya comenzó y no se puede cancelar. Si no pudiste asistir, "
+    "la UAR registrará la inasistencia y podrás elegir otro turno."
+)
 
 
 def _liberar_cita(
@@ -419,7 +429,8 @@ def cancelar_cita(
         )
     if not inasistencia and comenzo:
         raise MomentoCancelacionInvalido(
-            "El turno ya comenzó; registre la inasistencia en su lugar"
+            "El turno ya comenzó; registre la inasistencia en su lugar",
+            para_estudiante=MENSAJE_TURNO_INICIADO_ESTUDIANTE,
         )
     _liberar_cita(
         session, expediente_id=str(expediente_id), cita_id=str(cita["id"]), ahora_utc=ahora_utc
@@ -498,3 +509,28 @@ def _dia_habil(session: Session, *, sede_id: str, dia: date) -> bool:
     except CalendarioError as exc:
         raise AgendaError(str(exc)) from exc
 
+
+
+def contar_citas_en_cierre(session: Session, *, sede_nombre: str, dia: date) -> dict[str, Any]:
+    """Vista previa de un cierre: si la sede existe y cuántas citas activas cancelaría."""
+    sede = session.execute(
+        text("SELECT id FROM agenda.sedes WHERE nombre = :n"), {"n": sede_nombre}
+    ).first()
+    if sede is None:
+        return {"known_site": False, "appointments": 0}
+    total = session.execute(
+        text(
+            """
+            SELECT count(*)
+            FROM agenda.citas AS c
+            JOIN agenda.cupos AS cu ON cu.id = c.cupo_id
+            JOIN agenda.sedes AS s ON s.id = cu.sede_id
+            JOIN expedientes.expedientes AS e ON e.id = c.expediente_id
+            WHERE cu.sede_id = :sede AND c.estado = 'ACTIVA'
+              AND e.estado = 'TURNO_AGENDADO'
+              AND CAST(cu.inicia_en AT TIME ZONE s.zona_horaria AS date) = :dia
+            """
+        ),
+        {"sede": sede[0], "dia": dia},
+    ).scalar_one()
+    return {"known_site": True, "appointments": int(total)}

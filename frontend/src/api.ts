@@ -4,7 +4,7 @@ export const API = '/api';
 const ID = '[A-Za-z0-9_-]+';
 const API_ROUTES = [
   '/(?:slots|sites|directors|health|auth/me|audit/verify|crypto/(?:profiles|verify))',
-  `/calendar/(?:closures|versions(?:/${ID}/publish)?)`,
+  `/calendar/(?:closures(?:/preview)?|versions(?:/${ID}/publish)?)`,
   `/crypto-profiles(?:/${ID}/(?:activate|revoke))?`,
   `/cases(?:/${ID}(?:/(?:appointment(?:/cancel)?|review/(?:curricular|uar)|resubmit|confirm|deliver|delivery-certificate|provisional-copy|documents(?:/${ID}/(?:verify|reverify|download))?))?)?`,
   "/careers(?:/[A-Za-z0-9_.!~*'()%-]+(?:/director)?)?",

@@ -68,6 +68,16 @@ def _set_state(engine, case_id, estado):
         )
 
 
+def _shift_slot(engine, slot_id, delta):
+    """Mueve un cupo en el tiempo; `delta` es un literal fijo del propio test."""
+    queries = {
+        "- interval '364 days'": "UPDATE agenda.cupos SET inicia_en = inicia_en - interval '364 days' WHERE id = :id",
+        "+ interval '364 days'": "UPDATE agenda.cupos SET inicia_en = inicia_en + interval '364 days' WHERE id = :id",
+    }
+    with engine.begin() as conn:
+        conn.execute(text(queries[delta]), {"id": slot_id})
+
+
 def test_catalogo_ces_y_solicitudes_duplicadas(db_engine, pg_client):
     client = pg_client
     ids, h = _actors(db_engine, client)
@@ -139,6 +149,14 @@ def test_etapa_detenida_y_nota_de_reingreso(db_engine, pg_client):
     history = client.get(f"/cases/{cid}", headers=h["uar"]).json()["history"]
     reingreso = [item for item in history if item["action"] == "reingreso"][-1]
     assert reingreso["nota"] == "Aprobé Control en el periodo extraordinario"
+    # El director ve que es un reingreso, con la nota y el motivo anterior.
+    pending = client.get(f"/cases/{cid}", headers=h["dir"]).json()["resubmission"]
+    assert pending["stage"] == "curricular"
+    assert pending["note"] == "Aprobé Control en el periodo extraordinario"
+    assert pending["previous_reason"] == "Falta aprobar Control"
+    listed = client.get("/cases", headers=h["dir"]).json()[0]
+    assert listed["resubmission"]["note"] == pending["note"]
+    assert "resubmission" not in client.get(f"/cases/{cid}", headers=h["est"]).json()
 
     # Un rechazo de UAR se informa como etapa 'uar'; el reingreso sin nota sigue siendo válido.
     assert client.post(f"/cases/{cid}/review/curricular", json={"approved": True}, headers=h["dir"]).status_code == 200
@@ -148,6 +166,8 @@ def test_etapa_detenida_y_nota_de_reingreso(db_engine, pg_client):
     assert client.get(f"/cases/{cid}", headers=h["est"]).json()["detained_stage"] == "uar"
     assert client.post(f"/cases/{cid}/resubmit", headers=h["est"]).status_code == 200
     assert client.get(f"/cases/{cid}", headers=h["est"]).json()["state"] == "CURRICULO_APROBADO"
+    uar_pending = client.get(f"/cases/{cid}", headers=h["uar"]).json()["resubmission"]
+    assert uar_pending == {**uar_pending, "stage": "uar", "note": "", "previous_reason": "Acta ilegible"}
 
 
 def test_cancelacion_de_turno_y_cierre_con_citas(db_engine, pg_client):
@@ -175,11 +195,28 @@ def test_cancelacion_de_turno_y_cierre_con_citas(db_engine, pg_client):
     assert cancelled.status_code == 200, cancelled.text
     assert cancelled.json()["state"] == "LISTO_PARA_RETIRO"
     assert cancelled.json()["appointment"] is None
+    assert cancelled.json()["last_cancellation"]["kind"] == "estudiante"
+    assert cancelled.json()["last_cancellation"]["reason"] == "Tengo un examen ese día"
     assert "t1" in {s["id"] for s in client.get("/slots", headers=h["est"]).json()}
     assert client.post(f"/cases/{cid}/appointment/cancel", json=cancel, headers=h["est"]).status_code == 409
 
     # Un cierre posterior cancela la cita de ese día y avisa al estudiante.
     assert client.post(f"/cases/{cid}/appointment", json={"slot_id": "t2"}, headers=h["est"]).status_code == 200
+    # Con el turno ya iniciado, el estudiante recibe un mensaje dirigido a él.
+    _shift_slot(db_engine, "t2", "- interval '364 days'")
+    late = client.post(f"/cases/{cid}/appointment/cancel", json=cancel, headers=h["est"])
+    assert late.status_code == 409 and "la UAR registrará la inasistencia" in late.json()["detail"]
+    _shift_slot(db_engine, "t2", "+ interval '364 days'")
+
+    # La vista previa cuenta los turnos sin cancelarlos y detecta una sede inexistente.
+    target = {"day": DIA, "site": "Matriz"}
+    preview = client.post("/calendar/closures/preview", json=target, headers=h["uar"])
+    assert preview.status_code == 200, preview.text
+    assert preview.json() == {**target, "known_site": True, "appointments": 1}
+    assert client.get(f"/cases/{cid}", headers=h["est"]).json()["state"] == "TURNO_AGENDADO"
+    typo = client.post("/calendar/closures/preview", json={**target, "site": "Matrix"}, headers=h["uar"])
+    assert typo.json()["known_site"] is False
+    assert client.post("/calendar/closures/preview", json=target, headers=h["est"]).status_code == 403
     closure = client.post(
         "/calendar/closures",
         json={"day": DIA, "site": "Matriz", "reason": "Mantenimiento eléctrico"},
@@ -191,6 +228,8 @@ def test_cancelacion_de_turno_y_cierre_con_citas(db_engine, pg_client):
     assert case["state"] == "LISTO_PARA_RETIRO" and case["appointment"] is None
     actions = [item["action"] for item in case["history"]]
     assert actions[-2:] == ["cita_cancelada", "aviso_simulado"]
+    notice = client.get(f"/cases/{cid}", headers=h["est"]).json()["last_cancellation"]
+    assert notice["kind"] == "cierre" and notice["reason"] == "Cierre de sede: Mantenimiento eléctrico"
     assert client.get("/slots", headers=h["est"]).json() == []
 
     closures = client.get("/calendar/closures", headers=h["uar"]).json()

@@ -8,8 +8,8 @@ export type PortalPanel = 'help' | 'updates' | 'account';
 
 const roleHelp: Record<Role, string> = {
   estudiante: 'En Mi solicitud puedes consultar las etapas y los motivos de una corrección. En Agendar retiro puedes reservar, cambiar o cancelar un turno cuando la UAR confirme que tu título está listo.',
-  director: 'En Revisión curricular aparecen los expedientes de las carreras que tienes asignadas. Si falta una asignación, comparte con la UAR el identificador de tu cuenta.',
-  uar: 'En Expedientes puedes buscar por ID y abrir los documentos de cada petición. Agenda gestiona cupos, Calendario y sedes registra las reglas de atención y Carreras mantiene el catálogo habilitado por el CES.',
+  director: 'En Resumen aparecen las solicitudes de las carreras que diriges. La UAR asigna los directores desde el catálogo de carreras; si no ves una solicitud que esperabas, pídele que confirme tu asignación. Las solicitudes marcadas como «Reenviada» incluyen la nota del estudiante y el motivo anterior.',
+  uar: 'En Expedientes puedes buscar por ID y abrir los documentos de cada petición. Agenda gestiona cupos, Calendario y sedes registra las reglas de atención y Carreras mantiene el catálogo habilitado por el CES y el director de cada carrera.',
   senescyt: 'Solicita a la UAR el ID de una petición en legalización. En Registrar resolución adjunta el PDF y su paquete de firma, si el servidor lo exige.',
 };
 

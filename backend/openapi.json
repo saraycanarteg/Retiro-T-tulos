@@ -1108,6 +1108,43 @@
         }
       }
     },
+    "/calendar/closures/preview": {
+      "post": {
+        "summary": "Preview Closure",
+        "description": "Turnos que cancelaría el cierre, sin registrarlo.",
+        "operationId": "preview_closure_calendar_closures_preview_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClosurePreview"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/cases/{case_id}/appointment": {
       "post": {
         "summary": "Book",
@@ -1435,6 +1472,28 @@
           "reason"
         ],
         "title": "Closure"
+      },
+      "ClosurePreview": {
+        "properties": {
+          "day": {
+            "type": "string",
+            "format": "date",
+            "title": "Day"
+          },
+          "site": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Site"
+          }
+        },
+        "type": "object",
+        "required": [
+          "day",
+          "site"
+        ],
+        "title": "ClosurePreview",
+        "description": "Día y sede de un cierre que aún no se registra."
       },
       "CryptoProfile": {
         "properties": {
