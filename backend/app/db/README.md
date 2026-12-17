@@ -28,7 +28,7 @@ memoria se conserva solo como demo/tests explícitos.
 | Esquema | Tablas | Notas |
 |---|---|---|
 | `identidad` | `usuarios`, `roles_asignados`, `sesiones` | Roles: `estudiante`, `director`, `uar`, `senescyt`; sesiones con `token_hash`, expiración y revocación. |
-| `expedientes` | `carreras` (con `director_id`), `expedientes`, `revisiones`, `documentos`, `entregas` | Estados del contrato: `SOLICITADO` → `CURRICULO_APROBADO` → `EN_LEGALIZACION` → `PENDIENTE_CONFIRMACION_DEMO` → `LISTO_PARA_RETIRO` → `TURNO_AGENDADO` → (`PENDIENTE_CONSTANCIA_ENTREGA`) → `ENTREGADO`; `DETENIDO` se recupera con `/resubmit`. |
+| `expedientes` | `carreras` (con `ces_estado` y `director_id`), `expedientes`, `revisiones`, `documentos`, `entregas` | Solo carreras `ces_estado = 'vigente'` admiten nuevas solicitudes; un estudiante mantiene un expediente no entregado por carrera. Estados del contrato: `SOLICITADO` → `CURRICULO_APROBADO` → `EN_LEGALIZACION` → `PENDIENTE_CONFIRMACION_DEMO` → `LISTO_PARA_RETIRO` → `TURNO_AGENDADO` → (`PENDIENTE_CONSTANCIA_ENTREGA`) → `ENTREGADO`; `DETENIDO` se recupera con `/resubmit`. |
 | `agenda` | `sedes` (provincia/cantón/zona/horario), `cupos`, `cierres` (con `fuente`), `citas`, `reagendamientos`, `calendario_versiones`, `feriados` | Una cita `ACTIVA` por expediente y cupo; una versión `vigente` por año; `COMPLETADA` al entregar. |
 | `auditoria` | `eventos` | Cadena SHA-256; `espe_app` solo `SELECT`/`INSERT`. |
 

@@ -113,7 +113,9 @@ ser su dueño (transferencia por el DBA).
 
 ### RBAC, operación y auditoría
 
-- Estudiante: crea solicitudes, ve/agenda/reingresa solo su expediente.
+- Estudiante: crea solicitudes para carreras del catálogo con `ces_estado =
+  'vigente'`; solo puede tener un expediente no entregado por carrera. Ve,
+  agenda y reingresa solo sus expedientes.
 - Director: solo carreras donde está asignado (`PUT /careers/{nombre}/director`
   con UAR); otro director recibe `404`.
 - UAR: revisión UAR, carga de documentos no-resolución, confirmación, sedes,

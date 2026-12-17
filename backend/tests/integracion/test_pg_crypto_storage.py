@@ -44,7 +44,6 @@ def _login(client: TestClient, usuario: str) -> dict[str, str]:
 
 
 def _advance_to_legalizacion(client, est_h, dir_h, dir_id, uar_h, career="Ingeniería en Sistemas") -> str:
-    cid = client.post("/cases", json={"career": career}, headers=est_h).json()["id"]
     assert (
         client.put(
             f"/careers/{career}/director",
@@ -53,6 +52,9 @@ def _advance_to_legalizacion(client, est_h, dir_h, dir_id, uar_h, career="Ingeni
         ).status_code
         == 200
     )
+    created = client.post("/cases", json={"career": career}, headers=est_h)
+    assert created.status_code == 201, created.text
+    cid = created.json()["id"]
     assert (
         client.post(
             f"/cases/{cid}/review/curricular",
@@ -251,7 +253,9 @@ def test_pki_verification_fail_closed_storage_and_crypto_agility_rotation(
             )
 
             # 7. Anti-downgrade en nuevo expediente #2: v1 (deprecated) rechazado, v2 aceptado.
-            c2 = _advance_to_legalizacion(client, est, director, dir_id, uar1)
+            c2 = _advance_to_legalizacion(
+                client, est, director, dir_id, uar1, career="Ingeniería Civil"
+            )
             old_bundle = sign_document(
                 case_id=c2,
                 kind="resolucion",
@@ -312,7 +316,9 @@ def test_pki_verification_fail_closed_storage_and_crypto_agility_rotation(
             assert hist.json()["verification"]["status"] == "VALIDA"
 
             # 9. Re-verificar una resolución pendiente consulta OCSP actualizado y promueve el caso.
-            c3 = _advance_to_legalizacion(client, est, director, dir_id, uar1)
+            c3 = _advance_to_legalizacion(
+                client, est, director, dir_id, uar1, career="Medicina"
+            )
             pending_pdf = PDF_V2 + b"%ocsp-pending"
             pending_bundle = sign_document(
                 case_id=c3,

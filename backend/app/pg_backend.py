@@ -446,18 +446,6 @@ class PostgresBackend:
             raise HTTPException(404, "Expediente inexistente")
         return row
 
-    def _get_or_create_career(self, session: Session, nombre: str) -> str:
-        return str(
-            session.execute(
-                text(
-                    "INSERT INTO expedientes.carreras (nombre) VALUES (:n) "
-                    "ON CONFLICT (nombre) DO UPDATE SET nombre = EXCLUDED.nombre "
-                    "RETURNING id"
-                ),
-                {"n": nombre},
-            ).scalar_one()
-        )
-
     def _get_or_create_sede(self, session: Session, site: str) -> str:
         return str(
             session.execute(
@@ -619,7 +607,36 @@ class PostgresBackend:
         uid = self._actor_uuid(actor)
         career = data.career.strip()
         with self.Session() as session:
-            career_id = self._get_or_create_career(session, career)
+            # Serializa solicitudes de la misma carrera antes de comprobar duplicados.
+            career_row = session.execute(
+                text(
+                    "SELECT id, ces_estado FROM expedientes.carreras "
+                    "WHERE nombre = :name FOR UPDATE"
+                ),
+                {"name": career},
+            ).mappings().first()
+            if career_row is None:
+                raise HTTPException(
+                    422, "La carrera no está registrada en el catálogo"
+                )
+            if career_row["ces_estado"] != "vigente":
+                raise HTTPException(
+                    422, "La carrera no está vigente según el CES"
+                )
+            career_id = str(career_row["id"])
+            duplicate = session.execute(
+                text(
+                    "SELECT 1 FROM expedientes.expedientes "
+                    "WHERE estudiante_id = CAST(:student AS uuid) "
+                    "  AND carrera_id = CAST(:career AS uuid) "
+                    "  AND estado <> 'ENTREGADO' LIMIT 1"
+                ),
+                {"student": uid, "career": career_id},
+            ).first()
+            if duplicate is not None:
+                raise HTTPException(
+                    409, "Ya existe un expediente activo para esta carrera"
+                )
             evidence = None
             if self.demo_academic_data:
                 username = session.execute(
