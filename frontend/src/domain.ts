@@ -1,4 +1,4 @@
-export type Role = 'estudiante' | 'director' | 'uar';
+export type Role = 'estudiante' | 'director' | 'uar' | 'senescyt';
 export type Recipient = 'estudiante' | 'familiar';
 export type Slot = { id: string; site: string; starts_at: string; duration_minutes: number };
 export type CaseData = {

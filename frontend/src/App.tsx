@@ -3,6 +3,7 @@ import { Activity, ArrowRight, Bell, CalendarDays, CheckCircle2, CircleHelp, Eye
 import { API, ApiError, type Call, errorDetail, errorMessage, request } from './api';
 import type { CaseData, Provisional, Role, Slot } from './domain';
 import { DirectorView } from './DirectorView';
+import { SenescytView } from './SenescytView';
 import { type Act, Modal } from './shared';
 import { ProvisionalCopy, StudentView } from './StudentView';
 import { UarView } from './UarView';
@@ -12,22 +13,29 @@ const DEMO_ACCOUNTS: Record<string, { password: string; role: Role; user: string
   'estudiante.demo': { password: 'demo2026', role: 'estudiante', user: 'estudiante-demo' },
   'director.demo': { password: 'demo2026', role: 'director', user: 'director-demo' },
   'uar.demo': { password: 'demo2026', role: 'uar', user: 'uar-demo' },
+  'senescyt.demo': { password: 'demo2026', role: 'senescyt', user: 'senescyt-demo' },
 };
 const roleText: Record<Role, { label: string; initial: string }> = {
   estudiante: { label: 'Estudiante', initial: 'E' }, director: { label: 'Director de carrera', initial: 'D' }, uar: { label: 'Personal institucional', initial: 'U' },
+  senescyt: { label: 'SENESCYT', initial: 'S' },
 };
 const navigationByRole = {
   estudiante: [{ name: 'Resumen', icon: LayoutDashboard }, { name: 'Mi solicitud', icon: FileText }, { name: 'Agendar retiro', icon: CalendarDays }],
   director: [{ name: 'Resumen', icon: LayoutDashboard }],
   uar: [{ name: 'Resumen', icon: LayoutDashboard }, { name: 'Expedientes', icon: FileText }, { name: 'Agenda', icon: CalendarDays }, { name: 'Entregas', icon: Users }],
+  senescyt: [{ name: 'Registrar resolución', icon: FileText }],
 };
-const storedRole = (): Role => { const role = sessionStorage.getItem('portal-demo-role'); return role === 'uar' || role === 'director' ? role : 'estudiante'; };
+const homePage = (role: Role) => navigationByRole[role][0].name;
+const storedRole = (): Role => {
+  const role = sessionStorage.getItem('portal-demo-role');
+  return role && Object.hasOwn(roleText, role) ? role as Role : 'estudiante';
+};
 
 export default function App() {
   const [role, setRole] = useState<Role>(storedRole);
   const [user, setUser] = useState(() => sessionStorage.getItem('portal-demo-user') ?? '');
   const [authenticated, setAuthenticated] = useState(() => sessionStorage.getItem('portal-demo-session') === 'active' && Boolean(sessionStorage.getItem('portal-demo-user')));
-  const [page, setPage] = useState('Resumen');
+  const [page, setPage] = useState(() => homePage(role));
   const [mobileNav, setMobileNav] = useState(false);
   const [cases, setCases] = useState<CaseData[]>([]);
   const [caseId, setCaseId] = useState<string | null>(null);
@@ -60,11 +68,12 @@ export default function App() {
     catch (e) { if (e instanceof ApiError && e.status === 401) endSession('Tu sesión terminó. Inicia sesión nuevamente.'); throw e; }
   };
   const refresh = async () => {
+    if (role === 'senescyt') return;
     try { setCases(await call<CaseData[]>('/cases')); }
     catch (e) { setError(errorMessage(e, 'No se pudieron actualizar los expedientes.')); }
   };
   const loadSlots = async () => {
-    if (role === 'director') return;
+    if (role === 'director' || role === 'senescyt') return;
     try { setSlots(await call<Slot[]>('/slots')); }
     catch (e) { setSlots([]); setError(errorMessage(e, 'No se pudieron cargar los turnos.')); }
   };
@@ -116,7 +125,7 @@ export default function App() {
     sessionStorage.setItem('portal-user-id', session.userId);
     sessionStorage.setItem('portal-demo-session', 'active');
     if (session.accessToken) sessionStorage.setItem('portal-access-token', session.accessToken); else sessionStorage.removeItem('portal-access-token');
-    setRole(session.role); setUser(session.user); setPage('Resumen'); setNotice(''); setLoginNotice(''); setAuthenticated(true);
+    setRole(session.role); setUser(session.user); setPage(homePage(session.role)); setNotice(''); setLoginNotice(''); setAuthenticated(true);
   };
 
   if (!authenticated) return <LoginScreen notice={loginNotice} onLogin={startSession}/>;
@@ -132,11 +141,12 @@ export default function App() {
     <main className="main-area">
       <header className="topbar"><div className="topbar-left"><button className="icon-button menu-toggle" onClick={() => setMobileNav(true)} aria-label="Abrir menú"><Menu size={20}/></button><div className="breadcrumbs"><span>Portal</span><span className="crumb-sep">/</span><strong>{page}</strong></div></div><div className="topbar-right"><span className="environment"><span/> {isRealSession ? 'Sesión autenticada' : 'Entorno de demostración'}</span><button className="icon-button notification" aria-label="Notificaciones" onClick={() => setNotice('No tienes notificaciones nuevas.')}><Bell size={19}/><i/></button><div className="top-divider"/><button className="profile" onClick={() => void logout()} title="Cerrar sesión"><span className={`avatar ${role === 'estudiante' ? '' : 'avatar-green'}`}>{roleText[role].initial}</span><span className="profile-name"><strong>{user}</strong><small>{roleText[role].label}{isRealSession ? '' : ' · Demo'}</small></span><LogOut size={16}/></button></div></header>
       <div className="content-wrap">
-        <div className="page-heading"><div><div className="eyebrow">{role === 'estudiante' ? 'PORTAL ESTUDIANTIL' : 'GESTIÓN INSTITUCIONAL'}</div><h1>{page === 'Resumen' ? `Hola, ${role === 'uar' ? 'equipo UAR' : user}` : page}</h1><p>{page === 'Resumen' ? role === 'estudiante' ? 'Consulta el avance de tu trámite y organiza el retiro de tu título.' : 'Aquí tienes el estado de los trámites y tareas pendientes.' : page === 'Agenda' ? 'Publica los turnos de retiro que verán los estudiantes.' : page === 'Agendar retiro' ? 'Elige un turno disponible para retirar tu título.' : 'Información actualizada de los trámites de titulación.'}</p></div>{role === 'estudiante' && !['Agendar retiro'].includes(page) && <button className="button button-primary" onClick={openRequest}><Plus size={18}/> Nueva solicitud</button>}</div>
+        <div className="page-heading"><div><div className="eyebrow">{role === 'estudiante' ? 'PORTAL ESTUDIANTIL' : 'GESTIÓN INSTITUCIONAL'}</div><h1>{page === 'Resumen' ? `Hola, ${role === 'uar' ? 'equipo UAR' : user}` : page}</h1><p>{page === 'Resumen' ? role === 'estudiante' ? 'Consulta el avance de tu trámite y organiza el retiro de tu título.' : 'Aquí tienes el estado de los trámites y tareas pendientes.' : page === 'Agenda' ? 'Publica los turnos de retiro que verán los estudiantes.' : page === 'Agendar retiro' ? 'Elige un turno disponible para retirar tu título.' : 'Gestiona los trámites de titulación.'}</p></div>{role === 'estudiante' && !['Agendar retiro'].includes(page) && <button className="button button-primary" onClick={openRequest}><Plus size={18}/> Nueva solicitud</button>}</div>
         {notice && <div className="alert success-alert" role="status"><CheckCircle2 size={18}/><span>{notice}</span><button onClick={() => setNotice('')} aria-label="Cerrar aviso"><X size={16}/></button></div>}{error && <div className="alert error-alert" role="alert"><Activity size={18}/><span>{error}</span><button onClick={() => setError('')} aria-label="Cerrar error"><X size={16}/></button></div>}
 
         {role === 'estudiante' && <StudentView page={page} cases={cases} caseData={caseData} slots={slots} busy={loading} act={act} call={call} selectCase={setCaseId} setPage={setPage} openRequest={openRequest} openProvisional={() => void openProvisional()}/>}
         {role === 'director' && <DirectorView cases={cases} userId={sessionStorage.getItem('portal-user-id') ?? user} busy={loading} act={act} call={call}/>}
+        {role === 'senescyt' && <SenescytView call={call}/>}
         {role === 'uar' && <UarView page={page} cases={cases} slots={slots} busy={loading} act={act} call={call} setError={setError} refreshSlots={loadSlots}/>}
       </div>
       <footer className="footer"><span>© 2026 · Portal de titulación</span><span><ShieldCheck size={14}/> Tus datos se gestionan de forma segura</span></footer>
@@ -161,12 +171,13 @@ function LoginScreen({ notice, onLogin }: { notice: string; onLogin: (session: S
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: normalized, password }),
+        body: JSON.stringify({ usuario: normalized, password }),
       });
       if (response.status === 501 || response.status === 404) {
-        const demoAccount = DEMO_ACCOUNTS[normalized.toLowerCase()];
+        const demoUser = normalized.toLowerCase();
+        const demoAccount = Object.hasOwn(DEMO_ACCOUNTS, demoUser) ? DEMO_ACCOUNTS[demoUser] : undefined;
         if (!demoAccount || password !== demoAccount.password) {
-          throw new Error('La API está en modo memoria. Usa estudiante.demo, director.demo o uar.demo con contraseña demo2026.');
+          throw new Error('Usuario o contraseña de demostración incorrectos.');
         }
         onLogin({ role: demoAccount.role, user: demoAccount.user, userId: demoAccount.user });
         return;
@@ -176,12 +187,12 @@ function LoginScreen({ notice, onLogin }: { notice: string; onLogin: (session: S
       const role = result?.user?.role ?? result?.role ?? result?.rol;
       const user = result?.username ?? result?.usuario ?? result?.user?.username ?? result?.user?.id ?? result?.user_id;
       const accessToken = result?.access_token ?? result?.token;
-      if (!(role in roleText) || !user) throw new Error('Tu perfil no tiene acceso a este portal.');
-      onLogin({ role, user: String(user), userId: String(result?.user_id ?? user), accessToken });
+      if (typeof role !== 'string' || !Object.hasOwn(roleText, role) || !user) throw new Error('Tu perfil no tiene acceso a este portal.');
+      onLogin({ role: role as Role, user: String(user), userId: String(result?.user_id ?? user), accessToken });
     } catch (e) { setError(errorMessage(e)); setPassword(''); }
     finally { setBusy(false); }
   };
-  return <main className="login-shell"><section className="login-brand-panel" aria-label="Presentación del portal"><div className="login-orbs" aria-hidden="true"><span className="orb orb-wash"/><span className="orb orb-green"/><span className="orb orb-blue"/><span className="orb orb-glass orb-glass-top"/><span className="orb orb-glass orb-glass-bottom"/></div><header className="login-brand"><GraduationCap className="login-brand-icon" size={18}/><span>Portal de titulación</span></header><div className="login-message"><div className="login-overline">PORTAL DE TITULACIÓN</div><h1>Tu esfuerzo, cada vez más cerca.</h1><p>Consulta el avance de tu solicitud y organiza el retiro de tu título en un solo lugar.</p><div className="login-activity-bar"><span>Seguimiento académico y retiro de título</span><i/></div></div></section><section className="login-content"><div className="login-card"><div className="login-tag"><ShieldCheck size={15}/> Acceso al portal</div><div className="login-title-group"><h2>Iniciar sesión</h2><p className="login-subtitle">Ingresa tus credenciales.</p></div><form onSubmit={submit}><label className="field-label" htmlFor="login-identity">Usuario</label><input id="login-identity" className="form-control login-input" value={identity} onChange={e => setIdentity(e.target.value)} autoComplete="username" placeholder="Ingresa tu usuario" required/><label className="field-label role-label" htmlFor="login-password">Contraseña</label><div className="password-wrap"><input id="login-password" type={showPassword ? 'text' : 'password'} className="form-control login-input" value={password} onChange={e => setPassword(e.target.value)} autoComplete="current-password" placeholder="Ingresa tu contraseña" required/><button className="password-toggle" type="button" aria-label={showPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'} onClick={() => setShowPassword(v => !v)}>{showPassword ? <EyeOff size={15}/> : <Eye size={15}/>}</button></div>{error && <div className="alert error-alert login-error" role="alert"><Activity size={17}/><span>{error}</span></div>}<button className="button button-primary login-submit" type="submit" disabled={!identity.trim() || !password || busy}>{busy ? 'Verificando…' : 'Iniciar sesión'} <ArrowRight size={16}/></button></form><div className="login-demo-note"><strong>Acceso</strong><p>Con PostgreSQL usa las cuentas de seed_demo (estudiante1, director1, uar1).</p><small>Solo modo memoria: estudiante.demo · director.demo · uar.demo · Contraseña: demo2026</small></div><div className="login-legal">© 2026 · Entorno de demostración</div></div></section></main>;
+  return <main className="login-shell"><section className="login-brand-panel" aria-label="Presentación del portal"><div className="login-orbs" aria-hidden="true"><span className="orb orb-wash"/><span className="orb orb-green"/><span className="orb orb-blue"/><span className="orb orb-glass orb-glass-top"/><span className="orb orb-glass orb-glass-bottom"/></div><header className="login-brand"><GraduationCap className="login-brand-icon" size={18}/><span>Portal de titulación</span></header><div className="login-message"><div className="login-overline">PORTAL DE TITULACIÓN</div><h1>Tu esfuerzo, cada vez más cerca.</h1><p>Consulta el avance de tu solicitud y organiza el retiro de tu título en un solo lugar.</p><div className="login-activity-bar"><span>Seguimiento académico y retiro de título</span><i/></div></div></section><section className="login-content"><div className="login-card"><div className="login-tag"><ShieldCheck size={15}/> Acceso al portal</div><div className="login-title-group"><h2>Iniciar sesión</h2><p className="login-subtitle">Ingresa tus credenciales.</p></div><form onSubmit={submit}><label className="field-label" htmlFor="login-identity">Usuario</label><input id="login-identity" className="form-control login-input" value={identity} onChange={e => setIdentity(e.target.value)} autoComplete="username" placeholder="Ingresa tu usuario" required/><label className="field-label role-label" htmlFor="login-password">Contraseña</label><div className="password-wrap"><input id="login-password" type={showPassword ? 'text' : 'password'} className="form-control login-input" value={password} onChange={e => setPassword(e.target.value)} autoComplete="current-password" placeholder="Ingresa tu contraseña" required/><button className="password-toggle" type="button" aria-label={showPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'} onClick={() => setShowPassword(v => !v)}>{showPassword ? <EyeOff size={15}/> : <Eye size={15}/>}</button></div>{error && <div className="alert error-alert login-error" role="alert"><Activity size={17}/><span>{error}</span></div>}<button className="button button-primary login-submit" type="submit" disabled={!identity.trim() || !password || busy}>{busy ? 'Verificando…' : 'Iniciar sesión'} <ArrowRight size={16}/></button></form><div className="login-demo-note"><strong>Acceso</strong><p>Con PostgreSQL usa las cuentas de seed_demo (estudiante1, director1, uar1, senescyt1).</p><small>Solo modo memoria: estudiante.demo · director.demo · uar.demo · senescyt.demo · Contraseña: demo2026</small></div><div className="login-legal">© 2026 · Entorno de demostración</div></div></section></main>;
 }
 
 function BrandLogo({ inverse = false }: { inverse?: boolean }) {

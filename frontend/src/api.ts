@@ -2,7 +2,7 @@ import type { Role } from './domain';
 
 export const API = '/api';
 const ID = '[A-Za-z0-9_-]+';
-const API_ROUTE_PATTERN = new RegExp(`^/(?:slots|cases(?:/${ID}(?:/(?:appointment|review/(?:curricular|uar)|resubmit|confirm|deliver|delivery-certificate|provisional-copy))?)?|careers/[A-Za-z0-9_.!~*'()%-]+/director)$`);
+const API_ROUTE_PATTERN = new RegExp(`^/(?:slots|cases(?:/${ID}(?:/(?:appointment|review/(?:curricular|uar)|resubmit|confirm|deliver|delivery-certificate|provisional-copy|documents))?)?|careers/[A-Za-z0-9_.!~*'()%-]+/director)$`);
 
 export class ApiError extends Error {
   constructor(message: string, readonly status: number) { super(message); }
@@ -42,8 +42,8 @@ export async function request<T>(path: string, user: string, role: Role, body?: 
 // El contrato admite 4 000 000 caracteres en base64, es decir 3 000 000 bytes.
 export const MAX_PDF_BYTES = 3_000_000;
 export async function pdfToBase64(file: File): Promise<string> {
-  if (!file.name.toLowerCase().endsWith('.pdf')) throw new Error('La constancia debe ser un archivo .pdf.');
-  if (file.size > MAX_PDF_BYTES) throw new Error('La constancia supera el límite de 3 MB.');
+  if (!file.name.toLowerCase().endsWith('.pdf')) throw new Error('Selecciona un archivo .pdf.');
+  if (file.size > MAX_PDF_BYTES) throw new Error('El archivo supera el límite de 3 MB.');
   const dataUrl = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result));
