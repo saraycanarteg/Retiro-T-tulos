@@ -49,6 +49,7 @@ from .modules.almacenamiento.storage import (
 from .modules.auditoria.service import append_event, verify_audit_chain
 from .modules.cripto.profiles import CryptoProfile
 from .modules.cripto.verifier import SignatureBundle, verify_document_signature
+from .modules.demo_academics import demo_evidence
 from .modules.identidad.authz import (
     ROLES,
     Accion,
@@ -58,6 +59,7 @@ from .modules.identidad.authz import (
 )
 from .modules.identidad.passwords import hash_password, verify_password
 from .modules.identidad.rate_limit import SlidingWindowRateLimiter
+from .modules.revision import academic_status, validate_approval
 from .modules.identidad.sessions import (
     DEFAULT_TTL,
     create_session,
@@ -92,7 +94,7 @@ _SQL_ROLE_FOR_USER = text(
 )
 _SQL_LOAD_CASE = text(
     "SELECT e.id, e.estudiante_id, e.carrera_id, e.estado, e.motivo, "
-    "       e.version, e.creado_en, e.actualizado_en, "
+    "       e.version, e.creado_en, e.actualizado_en, e.evidencia_revision, "
     "       c.nombre AS career, c.director_id AS career_director_id, "
     "       u.usuario AS student_username "
     "FROM expedientes.expedientes AS e "
@@ -102,7 +104,7 @@ _SQL_LOAD_CASE = text(
 )
 _SQL_LOAD_CASE_FOR_UPDATE = text(
     "SELECT e.id, e.estudiante_id, e.carrera_id, e.estado, e.motivo, "
-    "       e.version, e.creado_en, e.actualizado_en, "
+    "       e.version, e.creado_en, e.actualizado_en, e.evidencia_revision, "
     "       c.nombre AS career, c.director_id AS career_director_id, "
     "       u.usuario AS student_username "
     "FROM expedientes.expedientes AS e "
@@ -191,6 +193,7 @@ class PostgresBackend:
             else bool(allow_demo_auth)
         )
         self.storage = storage or build_storage_from_env()
+        self.demo_academic_data = os.getenv("ESPE_DEMO_ACADEMIC_DATA", "0") == "1"
         self.require_pki = (
             os.getenv("ESPE_REQUIRE_PKI_VERIFICATION", "0") == "1"
             if require_pki is None
@@ -587,6 +590,19 @@ class PostgresBackend:
                 recipient=recipient,
                 delivery_certificate=certificate,
             )
+        evidence = row["evidencia_revision"]
+        if actor_role == "director":
+            result["student_username"] = row["student_username"]
+        if evidence is not None and actor_role in ("director", "uar"):
+            curriculum = evidence.get("curriculum")
+            result["review_evidence"] = {
+                "source": evidence["source"],
+                "academic_status": academic_status(curriculum),
+            }
+            if actor_role == "director":
+                result["review_evidence"]["curriculum"] = curriculum
+            else:
+                result["review_evidence"]["documents"] = evidence["documents"]
         return result
 
     # ------------------------------------------------------------- operations
@@ -601,15 +617,25 @@ class PostgresBackend:
     def create_case(self, actor: Actor, data: Any) -> dict[str, Any]:
         self._authorize(actor, Accion.CREAR_SOLICITUD)
         uid = self._actor_uuid(actor)
+        career = data.career.strip()
         with self.Session() as session:
-            career_id = self._get_or_create_career(session, data.career.strip())
+            career_id = self._get_or_create_career(session, career)
+            evidence = None
+            if self.demo_academic_data:
+                username = session.execute(
+                    text("SELECT usuario FROM identidad.usuarios WHERE id = CAST(:uid AS uuid)"),
+                    {"uid": uid},
+                ).scalar_one()
+                evidence = demo_evidence(username, career)
             case_id = str(
                 session.execute(
                     text(
-                        "INSERT INTO expedientes.expedientes (estudiante_id, carrera_id) "
-                        "VALUES (CAST(:s AS uuid), CAST(:c AS uuid)) RETURNING id"
+                        "INSERT INTO expedientes.expedientes "
+                        "(estudiante_id, carrera_id, evidencia_revision) "
+                        "VALUES (CAST(:s AS uuid), CAST(:c AS uuid), CAST(:evidence AS jsonb)) "
+                        "RETURNING id"
                     ),
-                    {"s": uid, "c": career_id},
+                    {"s": uid, "c": career_id, "evidence": json.dumps(evidence) if evidence is not None else None},
                 ).scalar_one()
             )
             append_event(
@@ -618,7 +644,7 @@ class PostgresBackend:
                 actor_id=uid,
                 actor_rol=actor.rol,
                 expediente_id=case_id,
-                datos={"carrera": data.career.strip()},
+                datos={"carrera": career, **({"evidencia_demo": True} if evidence is not None else {})},
             )
             session.commit()
             row = self._load_case(session, case_id)
@@ -656,6 +682,8 @@ class PostgresBackend:
                     "created_at": r["creado_en"].isoformat() if r["creado_en"] else None,
                     "updated_at": r["actualizado_en"].isoformat() if r["actualizado_en"] else None,
                 }
+                if actor.rol == "director":
+                    item["student_username"] = r["student_username"]
                 if actor.rol == "uar":
                     item.update(
                         student=str(r["estudiante_id"]),
@@ -720,6 +748,12 @@ class PostgresBackend:
                 raise HTTPException(409, "Transición inválida")
             if not data.approved and not data.reason.strip():
                 raise HTTPException(422, "Indique el impedimento")
+            evidence = row["evidencia_revision"]
+            if data.approved and evidence is not None:
+                validate_approval(evidence, stage, data.checked_documents)
+            audit_data = {"approved": bool(data.approved), "reason": data.reason}
+            if stage == "uar" and data.approved and evidence is not None:
+                audit_data["checked_documents"] = sorted(data.checked_documents)
             new_state = (
                 ("CURRICULO_APROBADO" if stage == "curricular" else "EN_LEGALIZACION")
                 if data.approved
@@ -755,7 +789,7 @@ class PostgresBackend:
                 actor_id=uid,
                 actor_rol=actor.rol,
                 expediente_id=cid,
-                datos={"approved": bool(data.approved), "reason": data.reason},
+                datos=audit_data,
             )
             session.commit()
             row = self._load_case(session, cid)

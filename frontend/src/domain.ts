@@ -8,6 +8,18 @@ export type CaseDocument = {
   verification_status?: string;
   has_cryptographic_signature?: boolean;
 };
+export type ReviewEvidence = {
+  source: string;
+  academic_status: 'cumple' | 'pendiente' | 'sin_datos';
+  curriculum?: {
+    version: string;
+    courses: { code: string; name: string; credits: number; approved: boolean }[];
+    requirements: { name: string; fulfilled: boolean }[];
+  } | null;
+  documents?: {
+    id: string; label: string; instruction: string; status: 'disponible' | 'pendiente' | 'sin_datos';
+  }[];
+};
 export type CaseData = {
   id: string;
   career: string;
@@ -22,6 +34,7 @@ export type CaseData = {
   updated_at?: string | null;
   documents?: CaseDocument[];
   delivery_certificate?: CaseDocument | null;
+  review_evidence?: ReviewEvidence;
 };
 export type Provisional = { watermark: string; issued_at: string; career: string };
 

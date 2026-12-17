@@ -167,6 +167,7 @@ class Expediente(Base):
     )
     motivo: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("''"))
     version: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("1"))
+    evidencia_revision: Mapped[dict | None] = mapped_column(JSONB)
     creado_en: Mapped[object] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=text("now()")
     )

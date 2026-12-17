@@ -1,7 +1,8 @@
-import { type FormEvent, useId, useState } from 'react';
+import { type FormEvent, useId, useRef, useState } from 'react';
 import { Activity, ArrowDownToLine, CalendarDays, Check, Clock3, FileText, Plus, Search, ShieldCheck, X } from 'lucide-react';
 import { ApiError, type Call, errorMessage, pdfToBase64 } from './api';
 import { CaseDocuments } from './CaseDocuments';
+import { DocumentChecklist } from './ReviewEvidence';
 import { type CaseData, prettyDate, type Recipient, type Slot, stateName } from './domain';
 import { type Act, AppointmentCard, BookingForm, CaseTable, Metric, ReasonForm } from './shared';
 
@@ -12,12 +13,28 @@ export function UarView({ page, cases, slots, busy, act, call, setError, refresh
   const [search, setSearch] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [fetched, setFetched] = useState<CaseData | null>(null);
+  const [detailError, setDetailError] = useState('');
+  const selection = useRef(0);
   const selected = cases.find(c => c.id === selectedId) ?? (fetched?.id === selectedId ? fetched : null);
-  const select = (c: CaseData) => { setFetched(c); setSelectedId(c.id); };
+  const select = (c: CaseData, loaded = false) => {
+    const current = ++selection.current;
+    setSelectedId(c.id);
+    setFetched(loaded ? c : null);
+    setDetailError('');
+    if (loaded) return;
+    void call<CaseData>(`/cases/${c.id}`).then(detail => {
+      if (current === selection.current) setFetched(detail);
+    }).catch(error => {
+      if (current === selection.current) setDetailError(errorMessage(error, 'No se pudo consultar la evidencia documental.'));
+    });
+  };
   // El listado trae como máximo 200 expedientes: se relee el seleccionado por si no está incluido.
   const run = (c: CaseData, work: () => Promise<unknown>, success: string) => act(async () => { await work(); setFetched(await call<CaseData>(`/cases/${c.id}`)); }, success);
-  const detail = selected && <CaseDetail key={`${selected.id}-${selected.state}-${selected.appointment ?? ''}`} data={selected} slots={slots} busy={busy} call={call} run={run} onClose={() => setSelectedId(null)}/>;
-  const documentsData = selected && (fetched?.id === selected.id ? { ...fetched, ...selected } : selected);
+  const loadedDetails = Boolean(selected && fetched?.id === selected.id);
+  const documentsData = selected && (loadedDetails ? { ...fetched, ...selected } : selected);
+  const detail = selected && documentsData && <CaseDetail key={`${selected.id}-${selected.state}-${selected.appointment ?? ''}`}
+    data={documentsData} slots={slots} busy={busy} call={call} run={run} loaded={loadedDetails}
+    error={detailError} onRetry={() => select(selected)} onClose={() => { selection.current += 1; setSelectedId(null); }}/>;
   const documents = selected && documentsData && <CaseDocuments key={selected.id} data={documentsData}
     call={call} download={download} reload={async () => { setFetched(await call<CaseData>(`/cases/${selected.id}`)); }}/>;
 
@@ -28,23 +45,43 @@ export function UarView({ page, cases, slots, busy, act, call, setError, refresh
 
   const query = search.trim().toLowerCase();
   const filtered = cases.filter(c => `${c.id} ${c.career} ${c.student_username ?? ''}`.toLowerCase().includes(query));
-  const find = (event: FormEvent) => { event.preventDefault(); if (!search.trim()) return; if (filtered.length) { select(filtered[0]); return; } void call<CaseData>(`/cases/${encodeURIComponent(search.trim())}`).then(select).catch(error => setError(errorMessage(error, 'No se encontró el expediente.'))); };
+  const find = (event: FormEvent) => { event.preventDefault(); if (!search.trim()) return; if (filtered.length) { select(filtered[0]); return; } void call<CaseData>(`/cases/${encodeURIComponent(search.trim())}`).then(result => select(result, true)).catch(error => setError(errorMessage(error, 'No se encontró el expediente.'))); };
   return <><div className="metric-grid"><Metric icon={<FileText size={19}/>} label="Expedientes activos" value={String(cases.filter(c => c.state !== 'ENTREGADO').length)} tone="blue"/><Metric icon={<Clock3 size={19}/>} label="Pendientes de revisión" value={String(cases.filter(c => ['CURRICULO_APROBADO', 'PENDIENTE_CONFIRMACION_DEMO'].includes(c.state)).length)} tone="yellow"/><Metric icon={<CalendarDays size={19}/>} label="Turnos disponibles" value={String(slots.length)} tone="green"/></div>
     <section className="card summary-card"><div className="section-heading"><div><h2>{page === 'Expedientes' ? 'Expedientes' : 'Trámites recientes'}</h2><p>Revisa el estado y gestiona cada trámite.</p></div><form className="search-box" role="search" onSubmit={find}><Search size={17}/><input value={search} onChange={e => setSearch(e.target.value)} aria-label="Buscar expedientes" placeholder="Expediente, estudiante o carrera"/></form></div><CaseTable cases={filtered} onSelect={select}/>{detail}{documents}</section>
     <div className="uar-policy"><ShieldCheck size={17}/><span><strong>Acceso por rol activo.</strong> Las acciones disponibles dependen del estado del expediente. Verifica identidad y autorización antes de registrar una entrega.</span></div></>;
 }
 
 type Run = (c: CaseData, work: () => Promise<unknown>, success: string) => Promise<boolean>;
-function CaseDetail({ data, slots, busy, call, run, onClose }: { data: CaseData; slots: Slot[]; busy: boolean; call: Call; run: Run; onClose: () => void }) {
+function CaseDetail({ data, slots, busy, call, run, loaded, error, onRetry, onClose }: {
+  data: CaseData; slots: Slot[]; busy: boolean; call: Call; run: Run; loaded: boolean;
+  error: string; onRetry: () => void; onClose: () => void;
+}) {
   const [panel, setPanel] = useState<'correct' | 'reschedule' | null>(null);
+  const [checked, setChecked] = useState<ReadonlySet<string>>(new Set());
+  const evidence = data.review_evidence;
+  const docs = evidence?.documents;
+  const canApprove = loaded && (!docs || (docs.length > 0 && docs.every(item => item.status === 'disponible' && checked.has(item.id))));
+  const toggle = (id: string, isChecked: boolean) => {
+    setChecked(previous => {
+      const next = new Set(previous);
+      if (isChecked) next.add(id); else next.delete(id);
+      return next;
+    });
+  };
   const post = (action: string, body: unknown, success: string) => void run(data, () => call(`/cases/${data.id}/${action}`, body), success);
   return <div className="uar-detail" data-tour="uar-case-detail"><div className="uar-detail-heading"><div><span className="case-id">{data.id}</span><h3>{data.student_username ?? data.student ?? 'Expediente seleccionado'}</h3><p>{data.career} · {stateName(data.state)}</p></div><button className="icon-button" onClick={onClose} aria-label="Cerrar detalle"><X size={18}/></button></div>
     <AppointmentCard data={data}/>
     {data.state === 'DETENIDO' && <p className="detail-note">En espera del estudiante. Motivo: {data.reason}</p>}
     {data.state === 'SOLICITADO' && <AssignDirector data={data} busy={busy} call={call} run={run}/>}
+    {data.state === 'CURRICULO_APROBADO' && <>
+      {loaded && <DocumentChecklist evidence={evidence} checked={checked} onChange={toggle} editable={!panel} busy={busy}/>}
+      {!loaded && !error && <p role="status">Consultando los documentos para revisión…</p>}
+      {error && <div className="alert error-alert" role="alert"><span>{error}</span><button type="button" onClick={onRetry}>Reintentar</button></div>}
+    </>}
     {data.state === 'CURRICULO_APROBADO' && (panel === 'correct'
       ? <ReasonForm label="Corrección solicitada" submitLabel="Solicitar corrección" placeholder="Describe qué debe corregir el estudiante" busy={busy} onCancel={() => setPanel(null)} onSubmit={reason => post('review/uar', { approved: false, reason }, 'Se solicitó una corrección. El estudiante verá el motivo.')}/>
-      : <div className="uar-actions"><button className="button button-outline" disabled={busy} onClick={() => setPanel('correct')}>Solicitar corrección</button><button className="button button-primary" disabled={busy} onClick={() => post('review/uar', { approved: true, reason: '' }, 'Revisión aprobada.')}><Check size={16}/> Aprobar revisión</button></div>)}
+      : <div className="uar-actions"><button className="button button-outline" disabled={busy} onClick={() => setPanel('correct')}>Solicitar corrección</button><button className="button button-primary" disabled={busy || !canApprove}
+        onClick={() => post('review/uar', { approved: true, reason: '', ...(docs ? { checked_documents: [...checked] } : {}) }, 'Revisión aprobada.')}><Check size={16}/> Aprobar revisión</button></div>)}
     {data.state === 'EN_LEGALIZACION' && <p className="detail-note">En espera de la resolución de SENESCYT.</p>}
     {data.state === 'PENDIENTE_CONFIRMACION_DEMO' && <div className="uar-actions"><button className="button button-primary" disabled={busy} data-tour="confirm-title" onClick={() => post('confirm', {}, 'El título se marcó como listo para retiro.')}><ShieldCheck size={16}/> Confirmar título listo</button></div>}
     {data.state === 'LISTO_PARA_RETIRO' && <p className="detail-note">En espera de que el estudiante agende su retiro.</p>}

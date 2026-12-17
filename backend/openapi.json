@@ -1312,6 +1312,20 @@
             "maxLength": 500,
             "title": "Reason",
             "default": ""
+          },
+          "checked_documents": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "identidad",
+                "historial",
+                "acta"
+              ]
+            },
+            "type": "array",
+            "maxItems": 3,
+            "title": "Checked Documents",
+            "description": "Documentos cotejados por UAR cuando el expediente tiene evidencia registrada."
           }
         },
         "type": "object",
