@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "backend"))
 
+from app.modules.agenda.seed_demo import DEMO_END, DEMO_SITE, seed_demo_slots  # noqa: E402
 from app.modules.auditoria.service import append_event  # noqa: E402
 from app.modules.catalogo import CARRERAS_DEMO  # noqa: E402
 from app.modules.demo_academics import CAREERS, STUDENT_SCENARIOS, demo_evidence  # noqa: E402
@@ -119,10 +120,16 @@ def main() -> int:
             users = {name: seed_user(session, name, role, password_hash) for name, role in DEMO_USERS}
             seed_catalog(session)
             cases = seed_cases(session, users)
+            slots = seed_demo_slots(session)
+            if slots:
+                append_event(
+                    session, tipo="cupos_demo_creados", actor_id="sistema", actor_rol="sistema",
+                    datos={"sede": DEMO_SITE, "hasta": DEMO_END.isoformat(), "cantidad": slots},
+                )
     finally:
         engine.dispose()
     accounts = [{"id": users[name], "usuario": name, "rol": role} for name, role in DEMO_USERS]
-    print(json.dumps({"ok": True, "usuarios": accounts, "expedientes": cases}, indent=2, ensure_ascii=False))
+    print(json.dumps({"ok": True, "usuarios": accounts, "expedientes": cases, "cupos_nuevos": slots}, indent=2, ensure_ascii=False))
     return 0
 
 
