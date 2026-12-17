@@ -15,9 +15,13 @@ from app.modules.agenda.calendario import (
 )
 from app.modules.agenda.reservas import (
     AgendaError,
+    CitaNoActiva,
     CupoNoDisponible,
     EstadoExpedienteInvalido,
+    MomentoCancelacionInvalido,
     MotivoRequerido,
+    cancelar_cita,
+    cancelar_citas_por_cierre,
     crear_cupo,
     listar_cupos_disponibles,
     reservar_cupo,
@@ -465,3 +469,91 @@ def test_concurrencia_sobre_el_mismo_cupo_solo_una_reserva(db_engine):
             ).all()
         )
         assert sorted(estados.values()) == ["LISTO_PARA_RETIRO", "TURNO_AGENDADO"]
+
+
+def _estado_y_citas(session, case_id):
+    estado = session.execute(
+        text("SELECT estado FROM expedientes.expedientes WHERE id = CAST(:e AS uuid)"),
+        {"e": case_id},
+    ).scalar_one()
+    citas = session.execute(
+        text(
+            "SELECT estado FROM agenda.citas WHERE expediente_id = CAST(:e AS uuid) "
+            "ORDER BY creado_en"
+        ),
+        {"e": case_id},
+    ).scalars().all()
+    return estado, list(citas)
+
+
+def test_cancelacion_anticipada_e_inasistencia_liberan_el_cupo(db_engine):
+    base = _base(db_engine)
+    matriz = _sede(db_engine)
+    inicio = datetime.fromisoformat(_slot_iso(date(2027, 1, 4)))
+    with Session(db_engine) as session:
+        _publicar_2027(session, base["uar"])
+        crear_cupo(session, cupo_id="c1", sede_id=matriz, inicia_en=inicio, creado_por=base["uar"])
+        reservar_cupo(
+            session, expediente_id=base["case"], cupo_id="c1", actor_id=base["student"], ahora=AHORA
+        )
+        session.commit()
+
+        # Antes del turno no hay inasistencia posible.
+        with pytest.raises(MomentoCancelacionInvalido):
+            cancelar_cita(session, expediente_id=base["case"], inasistencia=True, ahora=AHORA)
+        session.rollback()
+
+        result = cancelar_cita(session, expediente_id=base["case"], ahora=AHORA)
+        session.commit()
+        assert result["cupo_id"] == "c1"
+        assert _estado_y_citas(session, base["case"]) == ("LISTO_PARA_RETIRO", ["CANCELADA"])
+        # El cupo cancelado vuelve a ofrecerse.
+        assert "c1" in {c["id"] for c in listar_cupos_disponibles(session, ahora=AHORA)}
+        with pytest.raises(EstadoExpedienteInvalido):
+            cancelar_cita(session, expediente_id=base["case"], ahora=AHORA)
+        session.rollback()
+
+        # Nueva reserva; pasada la hora, solo se admite registrar la inasistencia.
+        reservar_cupo(
+            session, expediente_id=base["case"], cupo_id="c1", actor_id=base["student"], ahora=AHORA
+        )
+        session.commit()
+        despues = datetime(2027, 1, 4, 16, 0, tzinfo=timezone.utc)
+        with pytest.raises(MomentoCancelacionInvalido):
+            cancelar_cita(session, expediente_id=base["case"], ahora=despues)
+        session.rollback()
+        cancelar_cita(session, expediente_id=base["case"], inasistencia=True, ahora=despues)
+        session.commit()
+        assert _estado_y_citas(session, base["case"]) == (
+            "LISTO_PARA_RETIRO", ["CANCELADA", "CANCELADA"]
+        )
+
+
+def test_cancelar_sin_cita_activa_falla(db_engine):
+    base = _base(db_engine, estado="TURNO_AGENDADO")
+    with Session(db_engine) as session:
+        with pytest.raises(CitaNoActiva):
+            cancelar_cita(session, expediente_id=base["case"], ahora=AHORA)
+
+
+def test_cierre_cancela_solo_citas_de_esa_sede_y_dia(db_engine):
+    a = _base(db_engine, sufijo="a")
+    b = _base(db_engine, sufijo="b")
+    matriz = _sede(db_engine)
+    otra = _sede(db_engine, nombre="Latacunga")
+    dia = date(2027, 1, 4)
+    with Session(db_engine) as session:
+        _publicar_2027(session, a["uar"])
+        crear_cupo(session, cupo_id="m1", sede_id=matriz,
+                   inicia_en=datetime.fromisoformat(_slot_iso(dia)), creado_por=a["uar"])
+        crear_cupo(session, cupo_id="l1", sede_id=otra,
+                   inicia_en=datetime.fromisoformat(_slot_iso(dia)), creado_por=a["uar"])
+        reservar_cupo(session, expediente_id=a["case"], cupo_id="m1", actor_id=a["student"], ahora=AHORA)
+        reservar_cupo(session, expediente_id=b["case"], cupo_id="l1", actor_id=b["student"], ahora=AHORA)
+        session.commit()
+
+        canceladas = cancelar_citas_por_cierre(session, sede_id=matriz, dia=dia, ahora=AHORA)
+        session.commit()
+        assert canceladas == [{"case_id": a["case"], "slot_id": "m1"}]
+        assert _estado_y_citas(session, a["case"]) == ("LISTO_PARA_RETIRO", ["CANCELADA"])
+        assert _estado_y_citas(session, b["case"]) == ("TURNO_AGENDADO", ["ACTIVA"])

@@ -113,19 +113,25 @@ ser su dueño (transferencia por el DBA).
 
 ### RBAC, operación y auditoría
 
-- Estudiante: crea solicitudes para carreras del catálogo con `ces_estado =
-  'vigente'`; solo puede tener un expediente no entregado por carrera. Ve,
-  agenda y reingresa solo sus expedientes.
+- Estudiante: crea solicitudes, ve/agenda/cancela/reingresa solo su expediente.
+  Solo puede pedir carreras registradas en el catálogo con `ces_estado`
+  `vigente` o `no_vigente_habilitado` (RF-01, RRA art. 247; en otro caso `422`)
+  y tener una sola solicitud no entregada por carrera (`409`).
 - Director: solo carreras donde está asignado (`PUT /careers/{nombre}/director`
   con UAR); otro director recibe `404`.
 - UAR: revisión UAR, carga de documentos no-resolución, confirmación, sedes,
-  cupos, cierres, asignación de director, calendario versionado, agenda, entrega
-  y constancia. No asigna su propio rol ni cambia usuarios.
+  cupos, cierres, catálogo de carreras (`GET /careers`, `PUT /careers/{nombre}`
+  con `ces_estado`), asignación de director (`GET /directors` lista las cuentas
+  con ese rol), calendario versionado, agenda, cancelación e inasistencia de
+  turnos, entrega y constancia. No asigna su propio rol ni cambia usuarios.
 - SENESCYT: solo depósito de `resolucion`; no lee expedientes.
 - Cada escritura (`solicitud`, revisión, reingreso, depósito, confirmación,
   aviso, cita, entrega, entrega rechazada, constancia, cupo, cierre, sede,
   calendario, asignación de director, inicio de sesión) llama a `append_event`
   dentro de la misma transacción de negocio.
+- `GET /cases` y `GET /cases/{id}` incluyen `detained_stage` (`curricular` o
+  `uar`, solo en `DETENIDO`), `legalized_at` (resolución válida) y
+  `delivered_at`; el estudiante también recibe `recipient`.
 - `GET /cases` lista expedientes filtrados por rol (estudiante: solo propios;
   director: solo carreras asignadas; UAR: todos con `student_username`; SENESCYT:
   `403`). `GET /cases/{id}` para UAR devuelve `documents`, `history`, `recipient`,
@@ -164,14 +170,28 @@ ser su dueño (transferencia por el DBA).
   `ESPE_S3_ACCESS_KEY`, `ESPE_S3_SECRET_KEY` y `ESPE_S3_BUCKET`.
 - `POST /cases/{id}/resubmit`: el estudiante reingresa un expediente `DETENIDO` a
   `SOLICITADO` (impedimento curricular) o `CURRICULO_APROBADO` (impedimento UAR)
-  sin borrar revisiones ni historial.
+  sin borrar revisiones ni historial. Admite `{"note": "..."}` opcional (máx. 500),
+  que queda en el evento `reingreso` como `nota`.
 - `POST /sites`, `POST /calendar/versions`, `POST /calendar/versions/{id}/publish`
   y `POST /calendar/closures` (con `fuente`): calendario anual versionado con
   feriados nacionales/provincia/cantón/sede, auditoría y validación de que un
-  cambio de horario/zona no invalide cupos existentes.
+  cambio de horario/zona no invalide cupos existentes. Un cierre cancela las
+  citas `TURNO_AGENDADO` de esa sede y día (`cancelled_appointments`), devuelve
+  los expedientes a `LISTO_PARA_RETIRO` y registra `cita_cancelada` +
+  `aviso_simulado`. `GET /sites`, `GET /calendar/versions` y
+  `GET /calendar/closures` (cierres desde hoy) alimentan la pantalla de la UAR.
+- Calendario fail-closed: sin versión vigente para el año, solo se usan los
+  feriados nacionales de respaldo (2026 y 2027, con traslados); en otros años
+  `POST /slots` y la reserva responden `422` hasta publicar el calendario.
 - `POST /slots`, `POST /cases/{id}/appointment`: reserva atómica con `FOR UPDATE`;
   mismo cupo activo es idempotente (sin evento nuevo); reagendar exige motivo y
   conserva `agenda.reagendamientos`.
+- `POST /cases/{id}/appointment/cancel` (`reason` obligatorio): antes de la hora
+  el estudiante o la UAR cancelan el turno; después, solo la UAR registra la
+  inasistencia con `no_show: true`. El cupo se libera y el expediente vuelve a
+  `LISTO_PARA_RETIRO`.
+- `POST /cases/{id}/documents` con `media_type: application/pdf` exige que el
+  contenido empiece con `%PDF-` (`422` en otro caso).
 
 ## Alcance y límites
 
@@ -180,9 +200,9 @@ ser su dueño (transferencia por el DBA).
   ordinario. Validar formatos y competencias con las entidades antes de producción.
 - No existen aún los roles reales Secretario Académico ni separación Director /
   Secretario / UREG; el prototipo consolida la certificación en Director y UAR.
-- No se valida elegibilidad CES de la carrera (`ces_estado` existe en BD pero la
-  API crea carreras como `vigente`), no hay copia provisional con marca de agua,
-  ni bóveda LOPDP.
+- La elegibilidad CES depende de que la UAR mantenga el catálogo
+  (`seed_demo.py` carga las carreras demo); no hay integración con el registro
+  oficial del CES. No hay bóveda LOPDP.
 - Verificación criptográfica de resoluciones: el adaptador versionado de Stiven
   separa hash, firma, emisor y certificado y conserva un resultado explícito.
   La interoperabilidad PKI/PAdES/OCSP oficial con SENESCYT y el almacenamiento
@@ -194,8 +214,8 @@ ser su dueño (transferencia por el DBA).
   alteraciones/borrados intermedios, no la eliminación del último evento sin un
   ancla externa. La serialización canónica es JSON determinista, no RFC 8785
   estricto.
-- Modo memoria: sin login/sesiones reales, sin calendario configurable (fijo
-  2027/Guayaquil) y con diferencias de alcance (no aplica director por carrera ni
+- Modo memoria: sin login/sesiones reales, sin calendario configurable (solo
+  feriados nacionales de respaldo 2026–2027/Guayaquil) y con diferencias de alcance (no aplica director por carrera ni
   PDF); usar solo para demo/tests.
 - `requirements-lock.txt` está compilado para Linux/CI con hashes
   (`pip install --only-binary :all: --require-hashes`); en Windows usar
@@ -214,10 +234,11 @@ las rutas del contrato (`/slots`, `/cases`, `/review/uar`, `/appointment`,
 envía `usuario` y usa el rol devuelto por el servidor. En modo memoria, las cuentas
 `estudiante.demo`, `director.demo`, `uar.demo` y `senescyt.demo` usan cabeceras
 `X-Demo-*`. Con PostgreSQL se usan las cuentas creadas por `seed_demo.py`.
-La UI también consume `/review/curricular`, `/resubmit` y `/careers/.../director`.
+La UI también consume `/review/curricular`, `/resubmit`, `/careers`,
+`/careers/.../director`, `/directors`, `/appointment/cancel`, `/sites` y
+`/calendar/...`.
 SENESCYT deposita el PDF de la resolución desde su pantalla por ID de petición,
 con el paquete de firma JSON cuando se exige verificación criptográfica.
-Aún no tienen pantalla `/sites` ni `/calendar/...`.
 
 ## Pruebas
 

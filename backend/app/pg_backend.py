@@ -27,14 +27,19 @@ from .modules.agenda.calendario import (
     TransicionCalendarioInvalida,
     VersionNoEncontrada,
     crear_version_calendario,
+    listar_versiones_calendario,
     publicar_version_calendario,
 )
 from .modules.agenda.reservas import (
     AgendaError,
+    CitaNoActiva,
     CupoNoDisponible,
     EstadoExpedienteInvalido,
     ExpedienteNoEncontrado,
+    MomentoCancelacionInvalido,
     MotivoRequerido,
+    cancelar_cita,
+    cancelar_citas_por_cierre,
     crear_cupo,
     listar_cupos_disponibles,
     reservar_cupo,
@@ -47,6 +52,12 @@ from .modules.almacenamiento.storage import (
     build_storage_key,
 )
 from .modules.auditoria.service import append_event, verify_audit_chain
+from .modules.catalogo import (
+    MENSAJE_CARRERA_NO_HABILITADA,
+    MENSAJE_CARRERA_NO_REGISTRADA,
+    MENSAJE_SOLICITUD_DUPLICADA,
+    es_elegible,
+)
 from .modules.cripto.profiles import CryptoProfile
 from .modules.cripto.verifier import SignatureBundle, verify_document_signature
 from .modules.demo_academics import demo_evidence
@@ -117,7 +128,15 @@ _SQL_LIST_CASES_ALL = text(
     "       e.creado_en, e.actualizado_en, "
     "       c.nombre AS career, u.usuario AS student_username, "
     "       cu.id AS slot_id, s.nombre AS site, cu.inicia_en, "
-    "       cu.duracion_minutos, en.receptor AS recipient "
+    "       cu.duracion_minutos, en.receptor AS recipient, "
+    "       en.entregado_en AS delivered_at, "
+    "       (SELECT r.etapa FROM expedientes.revisiones AS r "
+    "         WHERE r.expediente_id = e.id AND r.aprobado IS FALSE "
+    "         ORDER BY r.creado_en DESC, r.id DESC LIMIT 1) AS last_detained_stage, "
+    "       (SELECT d.creado_en FROM expedientes.documentos AS d "
+    "         WHERE d.expediente_id = e.id AND d.tipo = 'resolucion' "
+    "           AND d.estado_verificacion = 'VALIDA' "
+    "         ORDER BY d.version DESC LIMIT 1) AS legalized_at "
     "FROM expedientes.expedientes AS e "
     "JOIN expedientes.carreras AS c ON c.id = e.carrera_id "
     "JOIN identidad.usuarios AS u ON u.id = e.estudiante_id "
@@ -135,7 +154,15 @@ _SQL_LIST_CASES_STUDENT = text(
     "       e.creado_en, e.actualizado_en, "
     "       c.nombre AS career, u.usuario AS student_username, "
     "       cu.id AS slot_id, s.nombre AS site, cu.inicia_en, "
-    "       cu.duracion_minutos, en.receptor AS recipient "
+    "       cu.duracion_minutos, en.receptor AS recipient, "
+    "       en.entregado_en AS delivered_at, "
+    "       (SELECT r.etapa FROM expedientes.revisiones AS r "
+    "         WHERE r.expediente_id = e.id AND r.aprobado IS FALSE "
+    "         ORDER BY r.creado_en DESC, r.id DESC LIMIT 1) AS last_detained_stage, "
+    "       (SELECT d.creado_en FROM expedientes.documentos AS d "
+    "         WHERE d.expediente_id = e.id AND d.tipo = 'resolucion' "
+    "           AND d.estado_verificacion = 'VALIDA' "
+    "         ORDER BY d.version DESC LIMIT 1) AS legalized_at "
     "FROM expedientes.expedientes AS e "
     "JOIN expedientes.carreras AS c ON c.id = e.carrera_id "
     "JOIN identidad.usuarios AS u ON u.id = e.estudiante_id "
@@ -154,7 +181,15 @@ _SQL_LIST_CASES_DIRECTOR = text(
     "       e.creado_en, e.actualizado_en, "
     "       c.nombre AS career, u.usuario AS student_username, "
     "       cu.id AS slot_id, s.nombre AS site, cu.inicia_en, "
-    "       cu.duracion_minutos, en.receptor AS recipient "
+    "       cu.duracion_minutos, en.receptor AS recipient, "
+    "       en.entregado_en AS delivered_at, "
+    "       (SELECT r.etapa FROM expedientes.revisiones AS r "
+    "         WHERE r.expediente_id = e.id AND r.aprobado IS FALSE "
+    "         ORDER BY r.creado_en DESC, r.id DESC LIMIT 1) AS last_detained_stage, "
+    "       (SELECT d.creado_en FROM expedientes.documentos AS d "
+    "         WHERE d.expediente_id = e.id AND d.tipo = 'resolucion' "
+    "           AND d.estado_verificacion = 'VALIDA' "
+    "         ORDER BY d.version DESC LIMIT 1) AS legalized_at "
     "FROM expedientes.expedientes AS e "
     "JOIN expedientes.carreras AS c ON c.id = e.carrera_id "
     "JOIN identidad.usuarios AS u ON u.id = e.estudiante_id "
@@ -168,6 +203,38 @@ _SQL_LIST_CASES_DIRECTOR = text(
     "ORDER BY e.creado_en DESC, e.id DESC "
     "LIMIT 200"
 )
+
+
+_SQL_CASE_LIFECYCLE = text(
+    "SELECT en.receptor AS recipient, en.entregado_en AS delivered_at, "
+    "       (SELECT r.etapa FROM expedientes.revisiones AS r "
+    "         WHERE r.expediente_id = e.id AND r.aprobado IS FALSE "
+    "         ORDER BY r.creado_en DESC, r.id DESC LIMIT 1) AS last_detained_stage, "
+    "       (SELECT d.creado_en FROM expedientes.documentos AS d "
+    "         WHERE d.expediente_id = e.id AND d.tipo = 'resolucion' "
+    "           AND d.estado_verificacion = 'VALIDA' "
+    "         ORDER BY d.version DESC LIMIT 1) AS legalized_at "
+    "FROM expedientes.expedientes AS e "
+    "LEFT JOIN expedientes.entregas AS en ON en.expediente_id = e.id "
+    "WHERE e.id = CAST(:e AS uuid)"
+)
+
+
+def _iso(value: Any) -> str | None:
+    return value.isoformat() if value is not None else None
+
+
+def _lifecycle_view(estado: str, row: Any, actor_role: str) -> dict[str, Any]:
+    """Etapa detenida, fecha de legalización y de entrega visibles en el expediente."""
+    view: dict[str, Any] = {
+        "detained_stage": row["last_detained_stage"] if estado == "DETENIDO" else None,
+        "legalized_at": _iso(row["legalized_at"]),
+        "delivered_at": _iso(row["delivered_at"]),
+    }
+    if actor_role == "estudiante":
+        # El estudiante ve quién retiró su título (sin datos del familiar).
+        view["recipient"] = row["recipient"]
+    return view
 
 
 class PostgresBackend:
@@ -446,6 +513,34 @@ class PostgresBackend:
             raise HTTPException(404, "Expediente inexistente")
         return row
 
+    def _eligible_career_id(self, session: Session, student_id: str, nombre: str) -> str:
+        """Carrera del catálogo habilitada por el CES y sin otra solicitud activa (RF-01)."""
+        career = session.execute(
+            text("SELECT id, ces_estado FROM expedientes.carreras WHERE nombre = :n"),
+            {"n": nombre},
+        ).mappings().first()
+        if career is None:
+            raise HTTPException(422, MENSAJE_CARRERA_NO_REGISTRADA)
+        if not es_elegible(career["ces_estado"]):
+            raise HTTPException(422, MENSAJE_CARRERA_NO_HABILITADA)
+        career_id = str(career["id"])
+        # Serializa solicitudes simultáneas del mismo estudiante y carrera.
+        session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"),
+            {"k": f"solicitud:{student_id}:{career_id}"},
+        )
+        active = session.execute(
+            text(
+                "SELECT 1 FROM expedientes.expedientes "
+                "WHERE estudiante_id = CAST(:s AS uuid) AND carrera_id = CAST(:c AS uuid) "
+                "  AND estado <> 'ENTREGADO' LIMIT 1"
+            ),
+            {"s": student_id, "c": career_id},
+        ).first()
+        if active is not None:
+            raise HTTPException(409, MENSAJE_SOLICITUD_DUPLICADA)
+        return career_id
+
     def _get_or_create_sede(self, session: Session, site: str) -> str:
         return str(
             session.execute(
@@ -568,6 +663,8 @@ class PostgresBackend:
             "created_at": row["creado_en"].isoformat() if row["creado_en"] else None,
             "updated_at": row["actualizado_en"].isoformat() if row["actualizado_en"] else None,
         }
+        lifecycle = session.execute(_SQL_CASE_LIFECYCLE, {"e": cid}).mappings().one()
+        result.update(_lifecycle_view(row["estado"], lifecycle, actor_role))
         if actor_role == "uar":
             recipient, certificate = self._delivery_info(session, cid)
             result.update(
@@ -607,36 +704,7 @@ class PostgresBackend:
         uid = self._actor_uuid(actor)
         career = data.career.strip()
         with self.Session() as session:
-            # Serializa solicitudes de la misma carrera antes de comprobar duplicados.
-            career_row = session.execute(
-                text(
-                    "SELECT id, ces_estado FROM expedientes.carreras "
-                    "WHERE nombre = :name FOR UPDATE"
-                ),
-                {"name": career},
-            ).mappings().first()
-            if career_row is None:
-                raise HTTPException(
-                    422, "La carrera no está registrada en el catálogo"
-                )
-            if career_row["ces_estado"] != "vigente":
-                raise HTTPException(
-                    422, "La carrera no está vigente según el CES"
-                )
-            career_id = str(career_row["id"])
-            duplicate = session.execute(
-                text(
-                    "SELECT 1 FROM expedientes.expedientes "
-                    "WHERE estudiante_id = CAST(:student AS uuid) "
-                    "  AND carrera_id = CAST(:career AS uuid) "
-                    "  AND estado <> 'ENTREGADO' LIMIT 1"
-                ),
-                {"student": uid, "career": career_id},
-            ).first()
-            if duplicate is not None:
-                raise HTTPException(
-                    409, "Ya existe un expediente activo para esta carrera"
-                )
+            career_id = self._eligible_career_id(session, uid, career)
             evidence = None
             if self.demo_academic_data:
                 username = session.execute(
@@ -707,6 +775,7 @@ class PostgresBackend:
                         student_username=r["student_username"],
                         recipient=r["recipient"],
                     )
+                item.update(_lifecycle_view(r["estado"], r, actor.rol))
                 items.append(item)
             return items
 
@@ -817,7 +886,7 @@ class PostgresBackend:
             row = self._load_case(session, cid)
             return self._case_view(session, row, actor.rol)
 
-    def resubmit_case(self, actor: Actor, case_id: str) -> dict[str, Any]:
+    def resubmit_case(self, actor: Actor, case_id: str, note: str = "") -> dict[str, Any]:
         if actor.rol != "estudiante":
             raise HTTPException(403, "Rol no autorizado")
         uid = self._actor_uuid(actor)
@@ -853,7 +922,7 @@ class PostgresBackend:
                 actor_id=uid,
                 actor_rol=actor.rol,
                 expediente_id=cid,
-                datos={"etapa": etapa},
+                datos={"etapa": etapa, **({"nota": note} if note else {})},
             )
             session.commit()
             row = self._load_case(session, cid)
@@ -1536,6 +1605,117 @@ class PostgresBackend:
                 "director_id": director_id,
             }
 
+    def list_careers(self, actor: Actor) -> list[dict[str, Any]]:
+        self._authorize(actor, Accion.VER_CATALOGO)
+        with self.Session() as session:
+            rows = session.execute(
+                text(
+                    "SELECT c.id, c.nombre, c.ces_estado, c.director_id, "
+                    "       u.usuario AS director_username "
+                    "FROM expedientes.carreras AS c "
+                    "LEFT JOIN identidad.usuarios AS u ON u.id = c.director_id "
+                    "ORDER BY c.nombre"
+                )
+            ).mappings().all()
+        if actor.rol != "uar":
+            # Estudiante y director solo ven las carreras que admiten solicitudes.
+            return [
+                {"name": r["nombre"], "ces_estado": r["ces_estado"]}
+                for r in rows
+                if es_elegible(r["ces_estado"])
+            ]
+        return [
+            {
+                "id": str(r["id"]),
+                "name": r["nombre"],
+                "ces_estado": r["ces_estado"],
+                "eligible": es_elegible(r["ces_estado"]),
+                "director_id": str(r["director_id"]) if r["director_id"] else None,
+                "director_username": r["director_username"],
+            }
+            for r in rows
+        ]
+
+    def upsert_career(self, actor: Actor, career_name: str, data: Any) -> dict[str, Any]:
+        self._authorize(actor, Accion.GESTIONAR_CARRERAS)
+        uid = self._actor_uuid(actor)
+        career_name = (career_name or "").strip()
+        if not career_name or len(career_name) > 120:
+            raise HTTPException(422, "Nombre de carrera inválido")
+        with self.Session() as session:
+            row = session.execute(
+                text(
+                    "INSERT INTO expedientes.carreras (nombre, ces_estado) VALUES (:n, :c) "
+                    "ON CONFLICT (nombre) DO UPDATE SET ces_estado = EXCLUDED.ces_estado "
+                    "RETURNING id, nombre, ces_estado, director_id"
+                ),
+                {"n": career_name, "c": data.ces_estado},
+            ).mappings().one()
+            append_event(
+                session,
+                tipo="carrera_registrada",
+                actor_id=uid,
+                actor_rol=actor.rol,
+                datos={"carrera": career_name, "ces_estado": data.ces_estado},
+            )
+            session.commit()
+            return {
+                "id": str(row["id"]),
+                "name": row["nombre"],
+                "ces_estado": row["ces_estado"],
+                "eligible": es_elegible(row["ces_estado"]),
+                "director_id": str(row["director_id"]) if row["director_id"] else None,
+            }
+
+    def list_directors(self, actor: Actor) -> list[dict[str, Any]]:
+        self._authorize(actor, Accion.ASIGNAR_DIRECTOR)
+        with self.Session() as session:
+            rows = session.execute(
+                text(
+                    "SELECT u.id, u.usuario, u.nombre_visible "
+                    "FROM identidad.usuarios AS u "
+                    "JOIN identidad.roles_asignados AS r ON r.usuario_id = u.id "
+                    "WHERE r.rol = 'director' AND u.activo IS TRUE "
+                    "ORDER BY u.usuario"
+                )
+            ).mappings().all()
+            return [
+                {
+                    "id": str(r["id"]),
+                    "username": r["usuario"],
+                    "display_name": r["nombre_visible"] or r["usuario"],
+                }
+                for r in rows
+            ]
+
+    def list_sites(self, actor: Actor) -> list[dict[str, Any]]:
+        self._authorize(actor, Accion.GESTIONAR_SEDES)
+        with self.Session() as session:
+            rows = session.execute(
+                text(
+                    "SELECT id, nombre, provincia, canton, zona_horaria, "
+                    "       hora_apertura, hora_cierre "
+                    "FROM agenda.sedes ORDER BY nombre"
+                )
+            ).mappings().all()
+            return [
+                {
+                    "id": str(r["id"]),
+                    "nombre": r["nombre"],
+                    "provincia": r["provincia"],
+                    "canton": r["canton"],
+                    "zona_horaria": r["zona_horaria"],
+                    "hora_apertura": r["hora_apertura"],
+                    "hora_cierre": r["hora_cierre"],
+                }
+                for r in rows
+            ]
+
+    def list_calendar_versions(self, actor: Actor) -> list[dict[str, Any]]:
+        self._authorize(actor, Accion.GESTIONAR_CALENDARIO)
+        with self.Session() as session:
+            return listar_versiones_calendario(session)
+
     def create_calendar_version(self, actor: Actor, data: Any) -> dict[str, Any]:
         self._authorize(actor, Accion.GESTIONAR_CALENDARIO)
         uid = self._actor_uuid(actor)
@@ -1695,6 +1875,7 @@ class PostgresBackend:
                     "a": uid,
                 },
             )
+            cancelled = cancelar_citas_por_cierre(session, sede_id=sede_id, dia=data.day)
             append_event(
                 session,
                 tipo="cierre_calendario",
@@ -1705,15 +1886,61 @@ class PostgresBackend:
                     "site": data.site,
                     "reason": data.reason,
                     "fuente": data.fuente,
+                    "citas_canceladas": len(cancelled),
                 },
             )
+            for item in cancelled:
+                # El estudiante vuelve a LISTO_PARA_RETIRO y debe elegir otro turno.
+                append_event(
+                    session,
+                    tipo="cita_cancelada",
+                    actor_id=uid,
+                    actor_rol=actor.rol,
+                    expediente_id=item["case_id"],
+                    datos={
+                        "slot_id": item["slot_id"],
+                        "motivo": f"Cierre de sede: {data.reason}",
+                        "origen": "cierre",
+                    },
+                )
+                append_event(
+                    session,
+                    tipo="aviso_simulado",
+                    actor_id="sistema",
+                    actor_rol="sistema",
+                    expediente_id=item["case_id"],
+                    datos={"canal": "simulado", "motivo": "cita_cancelada_por_cierre"},
+                )
             session.commit()
             return {
                 "day": data.day,
                 "site": data.site,
                 "reason": data.reason,
                 "fuente": data.fuente,
+                "cancelled_appointments": cancelled,
             }
+
+    def list_closures(self, actor: Actor) -> list[dict[str, Any]]:
+        self._authorize(actor, Accion.GESTIONAR_CUPOS)
+        with self.Session() as session:
+            rows = session.execute(
+                text(
+                    "SELECT ci.dia, s.nombre AS site, ci.motivo, ci.fuente "
+                    "FROM agenda.cierres AS ci "
+                    "JOIN agenda.sedes AS s ON s.id = ci.sede_id "
+                    "WHERE ci.dia >= CAST(now() AT TIME ZONE 'America/Guayaquil' AS date) "
+                    "ORDER BY ci.dia, s.nombre LIMIT 200"
+                )
+            ).mappings().all()
+            return [
+                {
+                    "day": r["dia"].isoformat(),
+                    "site": r["site"],
+                    "reason": r["motivo"],
+                    "fuente": r["fuente"],
+                }
+                for r in rows
+            ]
 
     def list_slots(self, actor: Actor) -> list[dict[str, Any]]:
         self._authorize(actor, Accion.LISTAR_CUPOS)
@@ -1772,6 +1999,36 @@ class PostgresBackend:
                     "nueva": result["cupo_id"],
                     "motivo": data.reason,
                 },
+            )
+            session.commit()
+            row = self._load_case(session, cid)
+            return self._case_view(session, row, actor.rol)
+
+    def cancel_appointment(self, actor: Actor, case_id: str, data: Any) -> dict[str, Any]:
+        if data.no_show:
+            # La inasistencia la registra UAR en ventanilla, tras la hora del turno.
+            self._authorize(actor, Accion.ENTREGAR)
+        elif actor.rol not in ("estudiante", "uar"):
+            raise HTTPException(403, "Rol no autorizado")
+        uid = self._actor_uuid(actor)
+        with self.Session() as session:
+            row = self._load_case(session, case_id)
+            self._authorize_case(actor, Accion.CANCELAR_CITA, row)
+            cid = str(row["id"])
+            try:
+                result = cancelar_cita(session, expediente_id=cid, inasistencia=data.no_show)
+            except ExpedienteNoEncontrado as exc:
+                raise HTTPException(404, "Expediente inexistente") from exc
+            except (EstadoExpedienteInvalido, CitaNoActiva, MomentoCancelacionInvalido) as exc:
+                session.rollback()
+                raise HTTPException(409, str(exc)) from exc
+            append_event(
+                session,
+                tipo="inasistencia" if data.no_show else "cita_cancelada",
+                actor_id=uid,
+                actor_rol=actor.rol,
+                expediente_id=cid,
+                datos={"slot_id": result["cupo_id"], "motivo": data.reason},
             )
             session.commit()
             row = self._load_case(session, cid)

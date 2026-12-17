@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo
 from fastapi import HTTPException, Request
 
 from .domain import Case, Store, demo_verify, uid
+from .modules.agenda.calendario import FERIADOS_NACIONALES_RESPALDO, feriados_respaldo
 from .modules.almacenamiento.storage import (
     DocumentStorage,
     StorageError,
@@ -21,25 +22,24 @@ from .modules.almacenamiento.storage import (
     build_storage_from_env,
     build_storage_key,
 )
+from .modules.catalogo import (
+    CARRERAS_DEMO,
+    MENSAJE_CARRERA_NO_HABILITADA,
+    MENSAJE_CARRERA_NO_REGISTRADA,
+    MENSAJE_SOLICITUD_DUPLICADA,
+    es_elegible,
+)
 from .modules.cripto.profiles import CryptoProfile
 from .modules.cripto.verifier import SignatureBundle, verify_document_signature
 from .modules.criptografia.emision import verify_resolution
 from .modules.identidad.authz import ROLES, Actor
 
 ECUADOR = ZoneInfo("America/Guayaquil")
-NATIONAL_HOLIDAYS_2027 = {
-    date(2027, 1, 1),
-    date(2027, 2, 8),
-    date(2027, 2, 9),
-    date(2027, 3, 26),
-    date(2027, 4, 30),
-    date(2027, 5, 24),
-    date(2027, 8, 9),
-    date(2027, 10, 8),
-    date(2027, 11, 1),
-    date(2027, 11, 2),
-    date(2027, 12, 25),
-}
+# Respaldo nacional compartido con el calendario PostgreSQL (2026 y 2027).
+NATIONAL_HOLIDAYS = frozenset(
+    fecha for filas in FERIADOS_NACIONALES_RESPALDO.values() for fecha, _ in filas
+)
+NATIONAL_HOLIDAYS_2027 = frozenset(d for d in NATIONAL_HOLIDAYS if d.year == 2027)
 ROLE_HEADER = "x-demo-role"
 USER_HEADER = "x-demo-user"
 
@@ -56,6 +56,8 @@ class MemoryBackend:
     ):
         self.store = store
         self.career_directors: dict[str, str] = {}
+        self.careers: dict[str, str] = dict(CARRERAS_DEMO)
+        self.sites: dict[str, dict[str, Any]] = {}
         self.storage = storage or build_storage_from_env()
         self.require_pki = (
             os.getenv("ESPE_REQUIRE_PKI_VERIFICATION", "0") == "1"
@@ -105,6 +107,19 @@ class MemoryBackend:
         return case
 
     @staticmethod
+    def _non_working_reason(day: date) -> str | None:
+        """Motivo por el que el día no admite turnos según el respaldo nacional."""
+        holidays = feriados_respaldo(day.year)
+        if holidays is None:
+            return (
+                f"No hay calendario de feriados vigente para {day.year}; "
+                "publíquelo antes de ofrecer turnos en ese año"
+            )
+        if day in holidays:
+            return "La fecha es feriado nacional"
+        return None
+
+    @staticmethod
     def _slot_view(slot: dict[str, Any] | None) -> dict[str, Any] | None:
         if slot is None:
             return None
@@ -130,7 +145,12 @@ class MemoryBackend:
             reason=case.reason,
             appointment=case.appointment,
             appointment_slot=self._slot_view(self.store.slots.get(case.appointment)),
+            detained_stage=case.detained_stage if case.state == "DETENIDO" else None,
+            legalized_at=case.legalized_at,
+            delivered_at=case.delivered_at,
         )
+        if user.rol == "estudiante":
+            result["recipient"] = case.recipient
         if user.rol == "uar":
             result.update(
                 student=case.student,
@@ -145,10 +165,21 @@ class MemoryBackend:
     # --- operaciones ---
     def create_case(self, user: Actor, data: Any) -> dict[str, Any]:
         self._require(user, "estudiante")
+        career = data.career.strip()
         with self.store.lock:
-            case = Case(id=uid(), student=user.id, career=data.career)
+            ces_estado = self.careers.get(career)
+            if ces_estado is None:
+                raise HTTPException(422, MENSAJE_CARRERA_NO_REGISTRADA)
+            if not es_elegible(ces_estado):
+                raise HTTPException(422, MENSAJE_CARRERA_NO_HABILITADA)
+            if any(
+                c.student == user.id and c.career == career and c.state != "ENTREGADO"
+                for c in self.store.cases.values()
+            ):
+                raise HTTPException(409, MENSAJE_SOLICITUD_DUPLICADA)
+            case = Case(id=uid(), student=user.id, career=career)
             self.store.cases[case.id] = case
-            self.store.event(case, user.id, "solicitud", carrera=data.career)
+            self.store.event(case, user.id, "solicitud", carrera=career)
             return self._view(case, user)
 
     def list_cases(self, user: Actor) -> list[dict[str, Any]]:
@@ -230,7 +261,7 @@ class MemoryBackend:
             )
             return self._view(case, user)
 
-    def resubmit_case(self, user: Actor, case_id: str) -> dict[str, Any]:
+    def resubmit_case(self, user: Actor, case_id: str, note: str = "") -> dict[str, Any]:
         if user.rol != "estudiante":
             raise HTTPException(403, "Rol no autorizado")
         with self.store.lock:
@@ -245,7 +276,9 @@ class MemoryBackend:
             )
             case.reason = ""
             case.detained_stage = None
-            self.store.event(case, user.id, "reingreso", etapa=stage)
+            self.store.event(
+                case, user.id, "reingreso", etapa=stage, **({"nota": note} if note else {})
+            )
             return self._view(case, user)
 
     def upload_document(self, user: Actor, case_id: str, data: Any) -> dict[str, Any]:
@@ -350,6 +383,7 @@ class MemoryBackend:
             case.documents.append(doc)
             if data.kind == "resolucion" and verification_status == "VALIDA":
                 case.state = "PENDIENTE_CONFIRMACION_DEMO"
+                case.legalized_at = datetime.now(timezone.utc).isoformat()
             event_type = (
                 "verificacion_pendiente_revocacion"
                 if verification_status == "PENDIENTE_REVOCACION"
@@ -569,8 +603,9 @@ class MemoryBackend:
         local_end = local_start + timedelta(minutes=data.duration_minutes)
         if local_start.weekday() >= 5:
             raise HTTPException(422, "No se ofrecen turnos en fin de semana")
-        if local_start.date() in NATIONAL_HOLIDAYS_2027:
-            raise HTTPException(422, "La fecha es feriado nacional")
+        non_working = self._non_working_reason(local_start.date())
+        if non_working:
+            raise HTTPException(422, non_working)
         if (local_start.date(), data.site) in self.store.closures:
             raise HTTPException(422, "La sede está cerrada en esa fecha")
         if (
@@ -587,9 +622,75 @@ class MemoryBackend:
 
     def add_closure(self, user: Actor, data: Any) -> dict[str, Any]:
         self._require(user, "uar")
+        cancelled: list[dict[str, str]] = []
         with self.store.lock:
             self.store.closures[(data.day, data.site)] = data.reason
-        return {"day": data.day, "site": data.site, "reason": data.reason}
+            for case in self.store.cases.values():
+                slot = self.store.slots.get(case.appointment) if case.appointment else None
+                if (
+                    slot is None
+                    or case.state != "TURNO_AGENDADO"
+                    or slot["site"] != data.site
+                    or slot["starts_at"].astimezone(ECUADOR).date() != data.day
+                ):
+                    continue
+                slot["case_id"] = None
+                case.appointment = None
+                case.state = "LISTO_PARA_RETIRO"
+                self.store.event(
+                    case, user.id, "cita_cancelada",
+                    slot_id=slot["id"], motivo=f"Cierre de sede: {data.reason}", origen="cierre",
+                )
+                self.store.event(
+                    case, "sistema", "aviso_simulado",
+                    canal="simulado", motivo="cita_cancelada_por_cierre",
+                )
+                cancelled.append({"case_id": case.id, "slot_id": slot["id"]})
+        return {
+            "day": data.day,
+            "site": data.site,
+            "reason": data.reason,
+            "fuente": data.fuente,
+            "cancelled_appointments": cancelled,
+        }
+
+    def list_closures(self, user: Actor) -> list[dict[str, Any]]:
+        self._require(user, "uar")
+        today = datetime.now(ECUADOR).date()
+        with self.store.lock:
+            return [
+                {"day": day.isoformat(), "site": site, "reason": reason, "fuente": "manual"}
+                for (day, site), reason in sorted(self.store.closures.items())
+                if day >= today
+            ]
+
+    def cancel_appointment(self, user: Actor, case_id: str, data: Any) -> dict[str, Any]:
+        if data.no_show:
+            self._require(user, "uar")
+        elif user.rol not in ("estudiante", "uar"):
+            raise HTTPException(403, "Rol no autorizado")
+        with self.store.lock:
+            case = self._find(case_id, user)
+            slot = self.store.slots.get(case.appointment) if case.appointment else None
+            if case.state != "TURNO_AGENDADO" or slot is None:
+                raise HTTPException(409, "El expediente no tiene un turno agendado")
+            started = slot["starts_at"] <= datetime.now(timezone.utc)
+            if data.no_show and not started:
+                raise HTTPException(
+                    409, "La inasistencia solo se registra después de la hora del turno"
+                )
+            if not data.no_show and started:
+                raise HTTPException(
+                    409, "El turno ya comenzó; registre la inasistencia en su lugar"
+                )
+            slot["case_id"] = None
+            case.appointment = None
+            case.state = "LISTO_PARA_RETIRO"
+            self.store.event(
+                case, user.id, "inasistencia" if data.no_show else "cita_cancelada",
+                slot_id=slot["id"], motivo=data.reason,
+            )
+            return self._view(case, user)
 
     def list_slots(self, user: Actor) -> list[dict[str, Any]]:
         if user.rol not in ("estudiante", "uar"):
@@ -631,10 +732,7 @@ class MemoryBackend:
             ):
                 raise HTTPException(409, "Cupo no disponible")
             local_start = slot["starts_at"].astimezone(ECUADOR)
-            if (
-                local_start.weekday() >= 5
-                or local_start.date() in NATIONAL_HOLIDAYS_2027
-            ):
+            if local_start.weekday() >= 5 or self._non_working_reason(local_start.date()):
                 raise HTTPException(409, "La fecha no admite citas")
             if (local_start.date(), slot["site"]) in self.store.closures:
                 raise HTTPException(409, "La sede está cerrada en esa fecha")
@@ -673,6 +771,7 @@ class MemoryBackend:
                 )
                 raise HTTPException(409, "Se requiere turno e identidad verificada")
             case.recipient = data.recipient
+            case.delivered_at = datetime.now(timezone.utc).isoformat()
             case.state = (
                 "PENDIENTE_CONSTANCIA_ENTREGA"
                 if data.recipient == "familiar"
@@ -716,12 +815,70 @@ class MemoryBackend:
 
     def assign_director(self, user: Actor, career_name: str, data: Any) -> dict[str, Any]:
         self._require(user, "uar")
-        self.career_directors[career_name] = str(data.director_id)
+        career_name = career_name.strip()
+        with self.store.lock:
+            self.careers.setdefault(career_name, "vigente")
+            self.career_directors[career_name] = str(data.director_id)
         return {"career": career_name, "director_id": str(data.director_id)}
+
+    def list_careers(self, user: Actor) -> list[dict[str, Any]]:
+        if user.rol not in ("estudiante", "director", "uar"):
+            raise HTTPException(403, "Rol no autorizado")
+        with self.store.lock:
+            careers = sorted(self.careers.items())
+            if user.rol != "uar":
+                return [
+                    {"name": name, "ces_estado": estado}
+                    for name, estado in careers
+                    if es_elegible(estado)
+                ]
+            return [
+                {
+                    "id": name,
+                    "name": name,
+                    "ces_estado": estado,
+                    "eligible": es_elegible(estado),
+                    "director_id": self.career_directors.get(name),
+                    "director_username": self.career_directors.get(name),
+                }
+                for name, estado in careers
+            ]
+
+    def upsert_career(self, user: Actor, career_name: str, data: Any) -> dict[str, Any]:
+        self._require(user, "uar")
+        career_name = career_name.strip()
+        if not career_name or len(career_name) > 120:
+            raise HTTPException(422, "Nombre de carrera inválido")
+        with self.store.lock:
+            self.careers[career_name] = data.ces_estado
+            return {
+                "id": career_name,
+                "name": career_name,
+                "ces_estado": data.ces_estado,
+                "eligible": es_elegible(data.ces_estado),
+                "director_id": self.career_directors.get(career_name),
+            }
+
+    def list_directors(self, user: Actor) -> list[dict[str, Any]]:
+        self._require(user, "uar")
+        # Sin cuentas reales en memoria: el director comparte su identificador demo.
+        return []
 
     def upsert_site(self, user: Actor, data: Any) -> dict[str, Any]:
         self._require(user, "uar")
-        return data.model_dump()
+        site = {"id": data.nombre, **data.model_dump()}
+        with self.store.lock:
+            self.sites[data.nombre] = site
+        return site
+
+    def list_sites(self, user: Actor) -> list[dict[str, Any]]:
+        self._require(user, "uar")
+        with self.store.lock:
+            return [self.sites[name] for name in sorted(self.sites)]
+
+    def list_calendar_versions(self, user: Actor) -> list[dict[str, Any]]:
+        self._require(user, "uar")
+        return []
 
     def create_calendar_version(self, user: Actor, data: Any) -> dict[str, Any]:
         raise HTTPException(
