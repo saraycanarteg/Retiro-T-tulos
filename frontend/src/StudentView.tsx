@@ -13,7 +13,13 @@ export function StudentView({ page, cases, caseData, slots, busy, act, call, sel
   const bookable = canBook(caseData.state);
   const selector = cases.length > 1 && <div className="case-picker"><label className="field-label" htmlFor="case-picker">Solicitud</label><select id="case-picker" className="form-control" value={caseData.id} onChange={e => selectCase(e.target.value)}>{cases.map(c => <option key={c.id} value={c.id}>{c.career} · {stateName(c.state)}</option>)}</select></div>;
   const resubmit = () => act(async () => { await call(`/cases/${caseData.id}/resubmit`, {}); return caseData.id; }, 'Tu solicitud fue reenviada a revisión.');
-  const book = (slotId: string, reason: string) => act(async () => { await call(`/cases/${caseData.id}/appointment`, { slot_id: slotId, reason }); return caseData.id; }, caseData.appointment ? 'Tu turno fue reagendado.' : 'Tu turno quedó agendado.');
+  const book = (slotId: string, reason: string) => {
+    const selectedSlot = slots.find(slot => slot.id === slotId);
+    const confirmation = selectedSlot
+      ? `Tu turno quedó ${caseData.appointment ? 'cambiado' : 'agendado'} para el ${prettyDate(selectedSlot.starts_at)} en ${selectedSlot.site}.`
+      : caseData.appointment ? 'Tu turno fue cambiado correctamente.' : 'Tu turno quedó agendado correctamente.';
+    return act(async () => { await call(`/cases/${caseData.id}/appointment`, { slot_id: slotId, reason }); return caseData.id; }, confirmation);
+  };
   const impediment = caseData.state === 'DETENIDO' && <div className="alert error-alert impediment"><Activity size={18}/><div><strong>Motivo del impedimento</strong><p>{caseData.reason || 'Contacta a la UAR para conocer el detalle.'}</p></div><button className="button button-primary" disabled={busy} onClick={() => void resubmit()}>Ya lo corregí, reenviar</button></div>;
   const provisional = caseData.state === 'EN_LEGALIZACION' && <section className="card provisional-banner"><span className="provisional-icon"><FileCheck2 size={19}/></span><div><strong>Copia provisional disponible</strong><p>Consulta el documento informativo mientras se completa la legalización.</p></div><button className="button button-outline" onClick={openProvisional}>Ver copia provisional <ArrowRight size={15}/></button></section>;
 

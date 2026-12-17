@@ -274,6 +274,23 @@ test('agenda: muestra ambos mensajes, no pide datos del familiar y reserva', asy
   await user.click(within(form).getByRole('radio', { name: /Sangolquí/ }));
   await user.click(await button(/Confirmar turno/));
   await waitFor(() => expect(posts()).toEqual([{ method: 'POST', path: '/cases/c1/appointment', body: { slot_id: 's1', reason: '' } }]));
+  await screen.findByText(/Tu turno quedó agendado para el 1 de marzo de 2027.*Sangolquí/);
+});
+
+test('director: resalta materias y requisitos pendientes de la malla', async () => {
+  const data = baseCase('SOLICITADO', { review_evidence: {
+    source: 'Registro académico', academic_status: 'pendiente', curriculum: {
+      version: '2026', courses: [
+        { code: 'MAT1', name: 'Matemática', credits: 4, approved: true },
+        { code: 'FIS1', name: 'Física', credits: 3, approved: false },
+      ], requirements: [{ name: 'Prácticas', fulfilled: false }],
+    },
+  } });
+  const user = open('director', data);
+  await user.click(await button(/Ver expediente/));
+  await screen.findByText('1 asignatura y 1 requisito por completar.');
+  expect(screen.getByText('Física').closest('tr')?.classList.contains('curriculum-row-pending')).toBe(true);
+  expect(screen.getByText('Prácticas').parentElement?.classList.contains('curriculum-item-pending')).toBe(true);
 });
 
 test('agenda: si otra persona toma el turno se avisa y se recargan los horarios', async () => {
@@ -283,7 +300,7 @@ test('agenda: si otra persona toma el turno se avisa y se recargan los horarios'
   overrides['GET /slots'] = () => [200, [slotB]];
   await user.click(await screen.findByRole('radio', { name: /Sangolquí/ }));
   await user.click(await button(/Confirmar turno/));
-  await screen.findByText('El cupo ya fue reservado por otro expediente');
+  await screen.findByText('Ese horario acaba de ocuparse. Elige otro turno disponible.');
   await waitFor(() => expect(screen.queryByRole('radio', { name: /Sangolquí/ })).toBeNull());
 });
 
