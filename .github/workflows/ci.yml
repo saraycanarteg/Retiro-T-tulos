@@ -1,66 +1,117 @@
-name: CI
+name: CI y DevSecOps
+
+# Modelo de confianza
+# - Las políticas y los evaluadores de seguridad NUNCA se ejecutan desde el
+#   árbol del PR: se materializan desde un commit base confiable de main con
+#   scripts/devsecops/prepare_trusted_policy.py, que verifica cada archivo
+#   contra trusted-policy.sha256.json.
+# - Los jobs que ejecutan herramientas de seguridad no ejecutan código del PR.
+# - El propio workflow sí lo controla el PR: su integridad depende de la
+#   revisión obligatoria de CODEOWNERS y de exigir "DevSecOps gate" en main
+#   (configuración administrativa de GitHub).
 
 on:
   push:
-    branches: [main, "feat/**", "fix/**"]
+    branches: [main, "feature/**", "feat/**", "fix/**"]
   pull_request:
+    branches: [main]
+  merge_group:
+    types: [checks_requested]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
-  unit:
-    name: Unit tests (sin PostgreSQL) + OpenAPI
-    runs-on: ubuntu-latest
+  policy-base:
+    name: Resolver commit base de políticas
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      sha: ${{ steps.resolve.outputs.sha }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Resolver commit base confiable
+        id: resolve
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GIT_REF: ${{ github.ref }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          # Solo commits que ya están en main pueden aportar políticas. En un
+          # push a una rama de trabajo, "before" es un commit del propio autor,
+          # y en una merge queue con varios PRs "merge_group.base_sha" puede ser
+          # el commit temporal del grupo anterior (aún no está en main). En
+          # ambos casos se usa el merge-base con origin/main.
+          case "$EVENT_NAME" in
+            pull_request) base="$PR_BASE_SHA" ;;
+            push)
+              if [[ "$GIT_REF" == "refs/heads/main" ]]; then
+                if [[ "$PUSH_BEFORE_SHA" =~ ^[0-9a-f]{40}$ && ! "$PUSH_BEFORE_SHA" =~ ^0+$ ]]; then
+                  base="$PUSH_BEFORE_SHA"
+                else
+                  base="$(git rev-parse HEAD^)"
+                fi
+              else
+                base="$(git merge-base origin/main HEAD)"
+              fi
+              ;;
+            *) base="$(git merge-base origin/main HEAD)" ;;
+          esac
+          if [[ ! "$base" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::No se pudo resolver un commit base confiable de 40 caracteres hexadecimales."
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$base" origin/main; then
+            echo "::error::El commit base $base no pertenece a main."
+            exit 1
+          fi
+          echo "sha=$base" >> "$GITHUB_OUTPUT"
+          echo "Commit base de políticas: $base ($EVENT_NAME)"
+
+  backend-unit:
+    name: Backend unit tests y OpenAPI
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - name: Install dependencies
+      - name: Instalar dependencias bloqueadas
         run: "pip install --only-binary :all: --require-hashes -r backend/requirements-lock.txt"
-      - name: Pytest sin base de datos
+      - name: Pruebas backend sin PostgreSQL
         working-directory: backend
         run: python -m pytest -q
-      - name: Verificar OpenAPI sincronizado
+      - name: Validar OpenAPI sincronizado
         working-directory: backend
         run: |
           python - <<'PY'
           import json
           from app.main import app
-          with open("openapi.json", encoding="utf-8") as fh:
-              disk = json.load(fh)
-          live = app.openapi()
-          assert disk == live, "backend/openapi.json está desincronizado con app.openapi()"
-          print(f"OpenAPI v{live['info']['version']} OK — paths: {len(live['paths'])}")
+
+          with open("openapi.json", encoding="utf-8") as source:
+              checked_in = json.load(source)
+          generated = app.openapi()
+          assert checked_in == generated, "backend/openapi.json no coincide con app.openapi()"
+          print(f"OpenAPI v{generated['info']['version']} OK — paths: {len(generated['paths'])}")
           PY
 
-  frontend:
-    name: Frontend build y auditoría npm
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-      - name: Install frontend dependencies
-        working-directory: frontend
-        run: npm ci --ignore-scripts
-      - name: Audit npm dependencies
-        working-directory: frontend
-        run: npm audit --audit-level=high
-      - name: Pruebas de interfaz (Vitest)
-        working-directory: frontend
-        run: npm test
-      - name: Typecheck and build
-        working-directory: frontend
-        run: npm run build
-
-  integration:
+  backend-integration:
     name: Integración PostgreSQL 16 + S3 SigV4
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     services:
       postgres:
         image: public.ecr.aws/docker/library/postgres:16-alpine
@@ -83,15 +134,17 @@ jobs:
       # Usa pg_dump/pg_restore de postgres:16-alpine y evita desajustes con el cliente del runner.
       ESPE_BACKUP_USE_DOCKER: "1"
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - name: Alias PostgreSQL image for backup tooling
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Alias de la imagen PostgreSQL para las herramientas de backup
         run: docker image tag public.ecr.aws/docker/library/postgres:16-alpine postgres:16-alpine
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - name: Install dependencies
+      - name: Instalar dependencias bloqueadas
         run: "pip install --only-binary :all: --require-hashes -r backend/requirements-lock.txt"
-      - name: Start ephemeral S3 service (SeaweedFS)
+      - name: Iniciar servicio S3 efímero (SeaweedFS)
         run: |
           ak="$(openssl rand -hex 12)"
           sk="$(openssl rand -hex 24)"
@@ -109,7 +162,8 @@ jobs:
             -p 127.0.0.1:9009:8333 \
             -v "$PWD/infra/seaweedfs/entrypoint.sh:/etc/seaweedfs/entrypoint.sh:ro" \
             --entrypoint sh \
-            ghcr.io/chrislusf/seaweedfs:latest /etc/seaweedfs/entrypoint.sh
+            ghcr.io/chrislusf/seaweedfs@sha256:f26673b1a6c7545d8b68f70513ebe07b71d2c5d1173357039e5b679bcb5ea168 \
+            /etc/seaweedfs/entrypoint.sh
           for _ in $(seq 1 30); do
             if curl -s -o /dev/null http://127.0.0.1:9009/ 2>/dev/null; then
               exit 0
@@ -118,35 +172,332 @@ jobs:
           done
           docker logs ci-s3
           exit 1
-      - name: Migraciones y verificación de esquema
+      - name: Aplicar y validar migraciones
         working-directory: backend
         run: |
           alembic upgrade head
           alembic check
-      - name: Pytest completo con PostgreSQL y S3
+      - name: Pruebas completas con PostgreSQL y S3
         working-directory: backend
         run: python -m pytest -q
       - name: Detener servicio S3 efímero
         if: always()
         run: docker rm -f ci-s3 >/dev/null 2>&1 || true
 
-  security:
-    name: Seguridad (Gitleaks + Trivy)
-    runs-on: ubuntu-latest
+  frontend:
+    name: Frontend TypeScript y build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Instalar dependencias del lockfile sin scripts de instalación
+        working-directory: frontend
+        run: npm ci --ignore-scripts
+      - name: Pruebas de interfaz (Vitest)
+        working-directory: frontend
+        run: npm test
+      - name: Typecheck y build de Vite
+        working-directory: frontend
+        run: npm run build
+
+  devsecops-tests:
+    name: Pruebas de scripts DevSecOps
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Ejecutar pruebas del bootstrap y de los evaluadores
+        run: python -m unittest discover --start-directory scripts/devsecops --pattern "test_*.py" --verbose
+
+  sca:
+    name: SCA Python y npm
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+      - name: Crear directorio de reportes
+        run: mkdir -p "$RUNNER_TEMP/devsecops/reports"
+      - name: Auditar dependencias Python bloqueadas
+        run: |
+          set -euo pipefail
+          # pip-audit se instala en un entorno aislado y, con --disable-pip,
+          # audita el lockfile con hashes sin instalar ni construir paquetes.
+          python -m venv "$RUNNER_TEMP/pip-audit-venv"
+          "$RUNNER_TEMP/pip-audit-venv/bin/python" -m pip install --disable-pip-version-check \
+            --only-binary :all: "pip-audit==2.10.1"
+          "$RUNNER_TEMP/pip-audit-venv/bin/pip-audit" --strict --disable-pip --require-hashes \
+            --requirement backend/requirements-lock.txt \
+            --format json --output "$RUNNER_TEMP/devsecops/reports/pip-audit.json"
+      - name: Auditar dependencias npm del lockfile
+        working-directory: frontend
+        run: npm audit --package-lock-only --audit-level=high --json > "$RUNNER_TEMP/devsecops/reports/npm-audit.json"
+      - name: Publicar reportes SCA
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sca-reports
+          path: ${{ runner.temp }}/devsecops/reports/*-audit.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+  sast:
+    name: SAST Semgrep Python y TypeScript
+    needs: policy-base
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - name: Detección de secretos (Gitleaks)
-        uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      - name: Escaneo de vulnerabilidades y configuraciones (Trivy)
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          scan-type: fs
-          scan-ref: .
-          format: table
-          severity: CRITICAL,HIGH
-          ignore-unfixed: true
-          exit-code: "1"
+          python-version: "3.12"
+      - name: Materializar políticas y evaluadores desde el commit base confiable
+        env:
+          POLICY_BASE_SHA: ${{ needs.policy-base.outputs.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$POLICY_BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          mkdir -p "$RUNNER_TEMP/devsecops/reports"
+          tool="$RUNNER_TEMP/prepare_trusted_policy.py"
+          git show "${POLICY_BASE_SHA}:scripts/devsecops/prepare_trusted_policy.py" > "$tool"
+          python "$tool" "$POLICY_BASE_SHA" "$RUNNER_TEMP/devsecops/trusted-policy"
+      - name: Rechazar exclusiones Semgrep locales no confiables
+        run: |
+          if find . -type f -name .semgrepignore -not -path './.git/*' -print -quit | grep -q .; then
+            echo "::error::No se permite un .semgrepignore controlado por el repositorio en este escaneo."
+            exit 1
+          fi
+      - name: Ejecutar Semgrep Community Edition
+        run: |
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE:/src:ro" \
+            -v "$RUNNER_TEMP/devsecops/reports:/reports" \
+            -w /src \
+            semgrep/semgrep@sha256:2408c330d17e5454690bb878ecbe48161ca20dca131c763128f0dc4b01e27d40 \
+            semgrep scan --metrics=off --no-git-ignore --disable-nosem --config p/python --config p/typescript \
+              --json --output /reports/semgrep.json /src
+      - name: Bloquear hallazgos SAST con severidad ERROR (evaluador confiable)
+        run: |
+          policy="$RUNNER_TEMP/devsecops/trusted-policy"
+          python "$policy/evaluate_semgrep.py" \
+            "$RUNNER_TEMP/devsecops/reports/semgrep.json" \
+            "$policy/semgrep-reviewed-findings.json"
+      - name: Publicar reporte SAST
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sast-semgrep-report
+          path: ${{ runner.temp }}/devsecops/reports/semgrep.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+  secrets:
+    name: Secret scanning Gitleaks
+    needs: policy-base
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Materializar configuración Gitleaks desde el commit base confiable
+        env:
+          POLICY_BASE_SHA: ${{ needs.policy-base.outputs.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$POLICY_BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          mkdir -p "$RUNNER_TEMP/devsecops/reports" "$RUNNER_TEMP/devsecops/gitleaks-ignore"
+          tool="$RUNNER_TEMP/prepare_trusted_policy.py"
+          git show "${POLICY_BASE_SHA}:scripts/devsecops/prepare_trusted_policy.py" > "$tool"
+          python "$tool" "$POLICY_BASE_SHA" "$RUNNER_TEMP/devsecops/trusted-policy"
+          # Archivo vacío: desactiva el .gitleaksignore del repositorio.
+          : > "$RUNNER_TEMP/devsecops/gitleaks-ignore/none"
+      - name: Escanear commits nuevos con Gitleaks
+        env:
+          POLICY_BASE_SHA: ${{ needs.policy-base.outputs.sha }}
+        run: |
+          set -euo pipefail
+          if [[ "$POLICY_BASE_SHA" == "$GITHUB_SHA" ]]; then
+            mode=(dir)
+          else
+            mode=(git "--log-opts=${POLICY_BASE_SHA}..${GITHUB_SHA}")
+          fi
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE:/repo:ro" \
+            -v "$RUNNER_TEMP/devsecops/reports:/reports" \
+            -v "$RUNNER_TEMP/devsecops/trusted-policy:/policy:ro" \
+            -v "$RUNNER_TEMP/devsecops/gitleaks-ignore:/no-ignore:ro" \
+            ghcr.io/gitleaks/gitleaks@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f \
+            "${mode[@]}" --config=/policy/.gitleaks.toml --gitleaks-ignore-path=/no-ignore/none \
+              --ignore-gitleaks-allow --redact=100 --report-format sarif \
+              --report-path /reports/gitleaks.sarif /repo
+      - name: Publicar reporte Gitleaks
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gitleaks-redacted-sarif
+          path: ${{ runner.temp }}/devsecops/reports/gitleaks.sarif
+          if-no-files-found: ignore
+          retention-days: 14
+
+  container-security:
+    name: Trivy configuración e imágenes Docker
+    needs: policy-base
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Materializar excepciones y evaluador Trivy desde el commit base confiable
+        env:
+          POLICY_BASE_SHA: ${{ needs.policy-base.outputs.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$POLICY_BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          # La caché de Trivy se comparte entre sus contenedores para descargar
+          # la base de datos una sola vez por ejecución (evita límites del registro).
+          mkdir -p "$RUNNER_TEMP/devsecops/reports" "$RUNNER_TEMP/trivy-cache"
+          tool="$RUNNER_TEMP/prepare_trusted_policy.py"
+          git show "${POLICY_BASE_SHA}:scripts/devsecops/prepare_trusted_policy.py" > "$tool"
+          python "$tool" "$POLICY_BASE_SHA" "$RUNNER_TEMP/devsecops/trusted-policy"
+      - name: Escanear configuración Docker/Compose
+        id: trivy-config
+        continue-on-error: true
+        run: |
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE:/repo:ro" \
+            -v "$RUNNER_TEMP/devsecops/reports:/reports" \
+            -v "$RUNNER_TEMP/trivy-cache:/root/.cache/trivy" \
+            aquasec/trivy@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 \
+            config --config=/dev/null --ignorefile= --format json --severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL \
+              --output /reports/trivy-config.raw.json /repo
+      - name: Construir y escanear Dockerfiles presentes
+        id: trivy-images
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          mapfile -t dockerfiles < <(find . -type f -name Dockerfile \
+            -not -path './.git/*' -not -path '*/node_modules/*' | sort)
+          if (( ${#dockerfiles[@]} == 0 )); then
+            echo "No hay Dockerfiles en esta rama; el análisis de imágenes no aplica."
+            exit 0
+          fi
+          for dockerfile in "${dockerfiles[@]}"; do
+            # Una etiqueta Docker debe empezar por [A-Za-z0-9_] y solo admite
+            # [A-Za-z0-9_.-]: se quita "./" y se sustituye cualquier otro carácter.
+            relative="${dockerfile#./}"
+            name="df-$(printf '%s' "$relative" | tr -c 'A-Za-z0-9_.-' '-')"
+            image="espe-ci:${name}-${GITHUB_SHA}"
+            docker build --file "$dockerfile" --tag "$image" .
+            docker save "$image" --output "$RUNNER_TEMP/devsecops/reports/${name}.tar"
+            docker run --rm \
+              -v "$RUNNER_TEMP/devsecops/reports:/reports" \
+              -v "$RUNNER_TEMP/trivy-cache:/root/.cache/trivy" \
+              aquasec/trivy@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 \
+              image --config=/dev/null --ignorefile= --secret-config= \
+                --input "/reports/${name}.tar" --scanners vuln,secret \
+                --format json --severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL \
+                --output "/reports/trivy-image-${name}.raw.json"
+          done
+      - name: Sanitizar reportes y aplicar umbrales (evaluador confiable)
+        if: always()
+        env:
+          CONFIG_SCAN_OUTCOME: ${{ steps.trivy-config.outcome }}
+          IMAGE_SCAN_OUTCOME: ${{ steps.trivy-images.outcome }}
+        run: |
+          shopt -s nullglob
+          policy="$RUNNER_TEMP/devsecops/trusted-policy"
+          reports_dir="$RUNNER_TEMP/devsecops/reports"
+          reports=("$reports_dir"/trivy-*.raw.json)
+          status=0
+          if [[ ! -f "$policy/evaluate_trivy.py" ]]; then
+            echo "::error::Falta el evaluador Trivy confiable; el bootstrap no se completó."
+            status=1
+          elif (( ${#reports[@]} > 0 )); then
+            python "$policy/evaluate_trivy.py" \
+              "$reports_dir/trivy-sanitized.json" \
+              "$policy/trivy-reviewed-findings.json" \
+              "${reports[@]}" || status=$?
+          else
+            echo '{"reports": [], "error": "Trivy did not produce a report"}' > "$reports_dir/trivy-sanitized.json"
+            status=1
+          fi
+          if [[ "$CONFIG_SCAN_OUTCOME" != "success" || "$IMAGE_SCAN_OUTCOME" != "success" ]]; then
+            echo "::error::El escaneo de configuración o de imágenes de Trivy no se ejecutó correctamente."
+            status=1
+          fi
+          rm -f "$reports_dir"/trivy-*.raw.json "$reports_dir"/*.tar
+          exit "$status"
+      - name: Publicar reportes Trivy sanitizados
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: trivy-sanitized-reports
+          path: ${{ runner.temp }}/devsecops/reports/trivy-sanitized.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+  devsecops-gate:
+    name: DevSecOps gate
+    if: always()
+    needs:
+      - policy-base
+      - backend-unit
+      - backend-integration
+      - frontend
+      - devsecops-tests
+      - sca
+      - sast
+      - secrets
+      - container-security
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Bloquear si un control requerido no terminó con éxito
+        env:
+          JOB_RESULTS: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import sys
+
+          results = json.loads(os.environ["JOB_RESULTS"])
+          failed = [name for name, details in results.items() if details.get("result") != "success"]
+          for name, details in sorted(results.items()):
+              print(f"{name}: {details.get('result')}")
+          if failed:
+              print(f"::error::Controles no superados: {', '.join(sorted(failed))}")
+              sys.exit(1)
+          PY

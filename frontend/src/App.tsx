@@ -35,6 +35,11 @@ const navigationByRole = {
   ],
   senescyt: [{ name: 'Registrar resolución', icon: FileText }],
 };
+const adminPageDescriptions: Record<string, string> = {
+  'Calendario y sedes': 'Configura los días, horarios y sedes de atención.',
+  'Perfiles y verificación': 'Administra los perfiles de firma y consulta la verificación de contenido.',
+  'Auditoría': 'Revisa la integridad de los eventos y el estado del servicio.',
+};
 const homePage = (role: Role) => navigationByRole[role][0].name;
 const storedRole = (): Role => {
   const role = sessionStorage.getItem('portal-demo-role');
@@ -159,6 +164,13 @@ export default function App() {
     }
   };
 
+  const navigateFromMenu = (destination: string) => {
+    const scrollRoot = document.scrollingElement;
+    if (destination !== page && scrollRoot) scrollRoot.scrollTop = 0;
+    setPage(destination);
+    setMobileNav(false);
+  };
+
   if (!authenticated) return <>
     <LoginScreen notice={loginNotice} onLogin={startSession}/>
     <Tutorial steps={loginSteps} onOpenChange={open => { resumeTutorial.current = open; }}/>
@@ -168,14 +180,14 @@ export default function App() {
     <aside className={`sidebar ${mobileNav ? 'sidebar-open' : ''}`}>
       <div className="brand"><BrandLogo/><button className="icon-button mobile-close" onClick={() => setMobileNav(false)} aria-label="Cerrar menú"><X size={19}/></button></div>
       <div className="workspace-label">MENÚ PRINCIPAL</div>
-      <nav aria-label="Navegación principal">{navigation.map(item => <button key={item.name} onClick={() => { setPage(item.name); setMobileNav(false); }} className={`nav-item ${page === item.name ? 'active' : ''}`} aria-current={page === item.name ? 'page' : undefined}><item.icon size={19}/><span>{item.name}</span>{item.name === 'Expedientes' && <span className="nav-count">{cases.length}</span>}</button>)}</nav>
+      <nav aria-label="Navegación principal">{navigation.map(item => <button key={item.name} onClick={() => navigateFromMenu(item.name)} className={`nav-item ${page === item.name ? 'active' : ''}`} aria-current={page === item.name ? 'page' : undefined}><item.icon size={19}/><span>{item.name}</span>{item.name === 'Expedientes' && <span className="nav-count">{cases.length}</span>}</button>)}</nav>
       <div className="sidebar-bottom"><div className="help-card"><div className="help-icon"><CircleHelp size={17}/></div><strong>¿Necesitas ayuda?</strong><p>Consulta la guía de tu perfil y las preguntas frecuentes.</p><button data-tour="help" onClick={() => { setPortalPanel('help'); setMobileNav(false); }}>Centro de ayuda <ArrowRight size={14}/></button></div><button className="nav-item secondary-nav" data-tour="account" onClick={() => { setPortalPanel('account'); setMobileNav(false); }}><Settings2 size={18}/><span>Mi cuenta</span></button></div>
     </aside>
     {mobileNav && <button className="mobile-backdrop" aria-label="Cerrar menú" onClick={() => setMobileNav(false)} />}
     <main className="main-area">
       <header className="topbar"><div className="topbar-left"><button className="icon-button menu-toggle" onClick={() => setMobileNav(true)} aria-label="Abrir menú"><Menu size={20}/></button><div className="breadcrumbs"><span>Portal</span><span className="crumb-sep">/</span><strong>{page}</strong></div></div><div className="topbar-right"><span className="environment"><span/> {isRealSession ? 'Sesión autenticada' : 'Entorno de demostración'}</span>{role !== 'senescyt' && <button className="icon-button notification" aria-label="Actividad reciente" data-tour="updates" onClick={() => setPortalPanel('updates')}><Bell size={19}/></button>}<div className="top-divider"/><button className="profile" data-tour="logout" onClick={() => void logout()} title="Cerrar sesión"><span className={`avatar ${role === 'estudiante' ? '' : 'avatar-green'}`}>{roleText[role].initial}</span><span className="profile-name"><strong>{user}</strong><small>{roleText[role].label}{isRealSession ? '' : ' · Demo'}</small></span><LogOut size={16}/></button></div></header>
       <div className="content-wrap">
-        <div className="page-heading"><div><div className="eyebrow">{role === 'estudiante' ? 'PORTAL ESTUDIANTIL' : 'GESTIÓN INSTITUCIONAL'}</div><h1>{page === 'Resumen' ? `Hola, ${role === 'uar' ? 'equipo UAR' : user}` : page}</h1><p>{page === 'Resumen' ? role === 'estudiante' ? 'Consulta el avance de tu trámite y organiza el retiro de tu título.' : 'Aquí tienes el estado de los trámites y tareas pendientes.' : page === 'Agenda' ? 'Publica los turnos de retiro que verán los estudiantes.' : page === 'Agendar retiro' ? 'Elige un turno disponible para retirar tu título.' : 'Gestiona los trámites de titulación.'}</p></div>{role === 'estudiante' && !['Agendar retiro'].includes(page) && <button className="button button-primary" data-tour="new-request" onClick={openRequest}><Plus size={18}/> Nueva solicitud</button>}</div>
+        <div className="page-heading"><div><div className="eyebrow">{role === 'estudiante' ? 'PORTAL ESTUDIANTIL' : 'GESTIÓN INSTITUCIONAL'}</div><h1>{page === 'Resumen' ? `Hola, ${role === 'uar' ? 'equipo UAR' : user}` : page}</h1><p>{page === 'Resumen' ? role === 'estudiante' ? 'Consulta el avance de tu trámite y organiza el retiro de tu título.' : 'Aquí tienes el estado de los trámites y tareas pendientes.' : page === 'Agenda' ? 'Publica los turnos de retiro que verán los estudiantes.' : page === 'Agendar retiro' ? 'Elige un turno disponible para retirar tu título.' : adminPageDescriptions[page] ?? 'Gestiona los trámites de titulación.'}</p></div>{role === 'estudiante' && !['Agendar retiro'].includes(page) && <button className="button button-primary" data-tour="new-request" onClick={openRequest}><Plus size={18}/> Nueva solicitud</button>}</div>
         {notice && <div className="alert success-alert" role="status"><CheckCircle2 size={18}/><span>{notice}</span><button onClick={() => setNotice('')} aria-label="Cerrar aviso"><X size={16}/></button></div>}{error && <div className="alert error-alert" role="alert"><Activity size={18}/><span>{error}</span><button onClick={() => setError('')} aria-label="Cerrar error"><X size={16}/></button></div>}
 
         {role === 'estudiante' && <StudentView page={page} cases={cases} caseData={caseData} slots={slots} busy={loading} act={act} call={call} selectCase={setCaseId} setPage={setPage} openRequest={openRequest} openProvisional={() => void openProvisional()}/>}

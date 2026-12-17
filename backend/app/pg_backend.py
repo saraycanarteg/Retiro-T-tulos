@@ -498,7 +498,9 @@ class PostgresBackend:
         rows = session.execute(
             text(
                 "SELECT id, tipo, sha256, nombre_archivo, media_type, "
-                "       storage_key, estado_verificacion "
+                "       storage_key, estado_verificacion, "
+                "       COALESCE(jsonb_typeof(detalle_verificacion -> 'signature_bundle') = 'object', false) "
+                "           AS has_cryptographic_signature "
                 "FROM expedientes.documentos "
                 "WHERE expediente_id = CAST(:e AS uuid) "
                 "ORDER BY creado_en, version, id"
@@ -514,6 +516,7 @@ class PostgresBackend:
                 "media_type": r["media_type"],
                 "storage_key": r["storage_key"],
                 "verification_status": r["estado_verificacion"],
+                "has_cryptographic_signature": r["has_cryptographic_signature"],
             }
             for r in rows
         ]
@@ -1043,6 +1046,7 @@ class PostgresBackend:
                     "document_id": str(doc),
                     "storage_key": storage_key,
                     "verification_status": verification_status,
+                    "has_cryptographic_signature": data.signature_bundle is not None,
                 },
             )
             session.commit()
@@ -1055,6 +1059,7 @@ class PostgresBackend:
                     "media_type": data.media_type,
                     "storage_key": storage_key,
                     "verification_status": verification_status,
+                    "has_cryptographic_signature": data.signature_bundle is not None,
                 },
                 "state": new_state,
                 "demo": is_demo,

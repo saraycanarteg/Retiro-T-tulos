@@ -1,4 +1,4 @@
-import { type FormEvent, useState } from 'react';
+import { type FormEvent, useRef, useState } from 'react';
 import { FileCheck2 } from 'lucide-react';
 import { ApiError, type Call, errorMessage, pdfPayload, readSignature } from './api';
 import { stateName } from './domain';
@@ -19,15 +19,16 @@ export function SenescytView({ call }: Readonly<{ call: Call }>) {
   const [confirmation, setConfirmation] = useState<{ id: string; receipt: Receipt } | null>(null);
   const [showSignature, setShowSignature] = useState(false);
   const [needsSignature, setNeedsSignature] = useState(false);
+  const pdfInput = useRef<HTMLInputElement>(null);
+  const signatureInput = useRef<HTMLInputElement>(null);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy) return;
     const form = event.currentTarget;
     const id = caseId.trim();
-    const fields = new FormData(form);
-    const pdf = fields.get('resolution');
-    const signature = fields.get('signature');
+    const pdf = pdfInput.current?.files?.[0];
+    const signature = signatureInput.current?.files?.[0] ?? null;
     setError('');
     setConfirmation(null);
     if (!CASE_ID.test(id) || id.length > 120) {
@@ -44,7 +45,7 @@ export function SenescytView({ call }: Readonly<{ call: Call }>) {
       const receipt = await call<Receipt>(`/cases/${id}/documents`, {
         ...await pdfPayload(pdf),
         kind: 'resolucion',
-        signature_bundle: await readSignature(signature instanceof File ? signature : null),
+        signature_bundle: await readSignature(signature),
       });
       setConfirmation({ id, receipt });
       form.reset();
@@ -77,14 +78,14 @@ export function SenescytView({ call }: Readonly<{ call: Call }>) {
           onChange={event => setCaseId(event.target.value)} disabled={busy} autoComplete="off" spellCheck={false}/>
         <p className="field-hint">El expediente debe estar en proceso de legalización.</p>
         <label className="field-label spaced" htmlFor="resolution-file">Resolución en PDF</label>
-        <input className="form-control" id="resolution-file" name="resolution" type="file"
+        <input className="form-control" id="resolution-file" name="resolution" type="file" ref={pdfInput}
           accept=".pdf,application/pdf" aria-describedby="resolution-limit" required disabled={busy}/>
         <p className="field-hint" id="resolution-limit">Tamaño máximo de 3 MB.</p>
         <details className="admin-entry signature-options" data-tour="resolution-signature"
           open={showSignature} onToggle={event => setShowSignature(event.currentTarget.open)}>
           <summary>Archivo de firma {needsSignature ? '(obligatorio)' : '(si se requiere)'}</summary>
           <label className="field-label spaced" htmlFor="resolution-signature">Archivo generado al firmar</label>
-          <input className="form-control" id="resolution-signature" name="signature" type="file"
+          <input className="form-control" id="resolution-signature" name="signature" type="file" ref={signatureInput}
             accept=".json,application/json" aria-describedby="resolution-signature-help" required={needsSignature}
             disabled={busy} onInvalid={() => setShowSignature(true)}/>
           <p className="field-hint" id="resolution-signature-help">
