@@ -84,9 +84,87 @@ _POST_LEGALIZATION_STATES = frozenset(
 )
 # Hash ficticio para que un usuario inexistente/inactivo cueste igual que uno real.
 _DUMMY_PASSWORD_HASH = hash_password("dummy-password-para-timing-login")
-ROLE_ORDER_SQL = (
-    "CASE rol WHEN 'estudiante' THEN 1 WHEN 'director' THEN 2 "
-    "WHEN 'uar' THEN 3 WHEN 'senescyt' THEN 4 ELSE 9 END"
+_SQL_ROLE_FOR_USER = text(
+    "SELECT rol FROM identidad.roles_asignados "
+    "WHERE usuario_id = CAST(:uid AS uuid) "
+    "ORDER BY CASE rol WHEN 'estudiante' THEN 1 WHEN 'director' THEN 2 "
+    "WHEN 'uar' THEN 3 WHEN 'senescyt' THEN 4 ELSE 9 END LIMIT 1"
+)
+_SQL_LOAD_CASE = text(
+    "SELECT e.id, e.estudiante_id, e.carrera_id, e.estado, e.motivo, "
+    "       e.version, e.creado_en, e.actualizado_en, "
+    "       c.nombre AS career, c.director_id AS career_director_id, "
+    "       u.usuario AS student_username "
+    "FROM expedientes.expedientes AS e "
+    "JOIN expedientes.carreras AS c ON c.id = e.carrera_id "
+    "JOIN identidad.usuarios AS u ON u.id = e.estudiante_id "
+    "WHERE e.id = CAST(:id AS uuid)"
+)
+_SQL_LOAD_CASE_FOR_UPDATE = text(
+    "SELECT e.id, e.estudiante_id, e.carrera_id, e.estado, e.motivo, "
+    "       e.version, e.creado_en, e.actualizado_en, "
+    "       c.nombre AS career, c.director_id AS career_director_id, "
+    "       u.usuario AS student_username "
+    "FROM expedientes.expedientes AS e "
+    "JOIN expedientes.carreras AS c ON c.id = e.carrera_id "
+    "JOIN identidad.usuarios AS u ON u.id = e.estudiante_id "
+    "WHERE e.id = CAST(:id AS uuid) FOR UPDATE OF e"
+)
+_SQL_LIST_CASES_ALL = text(
+    "SELECT e.id, e.estudiante_id, e.estado, e.motivo, "
+    "       e.creado_en, e.actualizado_en, "
+    "       c.nombre AS career, u.usuario AS student_username, "
+    "       cu.id AS slot_id, s.nombre AS site, cu.inicia_en, "
+    "       cu.duracion_minutos, en.receptor AS recipient "
+    "FROM expedientes.expedientes AS e "
+    "JOIN expedientes.carreras AS c ON c.id = e.carrera_id "
+    "JOIN identidad.usuarios AS u ON u.id = e.estudiante_id "
+    "LEFT JOIN agenda.citas AS ci "
+    "       ON ci.expediente_id = e.id AND ci.estado = 'ACTIVA' "
+    "LEFT JOIN agenda.cupos AS cu ON cu.id = ci.cupo_id "
+    "LEFT JOIN agenda.sedes AS s ON s.id = cu.sede_id "
+    "LEFT JOIN expedientes.entregas AS en "
+    "       ON en.expediente_id = e.id "
+    "ORDER BY e.creado_en DESC, e.id DESC "
+    "LIMIT 200"
+)
+_SQL_LIST_CASES_STUDENT = text(
+    "SELECT e.id, e.estudiante_id, e.estado, e.motivo, "
+    "       e.creado_en, e.actualizado_en, "
+    "       c.nombre AS career, u.usuario AS student_username, "
+    "       cu.id AS slot_id, s.nombre AS site, cu.inicia_en, "
+    "       cu.duracion_minutos, en.receptor AS recipient "
+    "FROM expedientes.expedientes AS e "
+    "JOIN expedientes.carreras AS c ON c.id = e.carrera_id "
+    "JOIN identidad.usuarios AS u ON u.id = e.estudiante_id "
+    "LEFT JOIN agenda.citas AS ci "
+    "       ON ci.expediente_id = e.id AND ci.estado = 'ACTIVA' "
+    "LEFT JOIN agenda.cupos AS cu ON cu.id = ci.cupo_id "
+    "LEFT JOIN agenda.sedes AS s ON s.id = cu.sede_id "
+    "LEFT JOIN expedientes.entregas AS en "
+    "       ON en.expediente_id = e.id "
+    "WHERE e.estudiante_id = CAST(:uid AS uuid) "
+    "ORDER BY e.creado_en DESC, e.id DESC "
+    "LIMIT 200"
+)
+_SQL_LIST_CASES_DIRECTOR = text(
+    "SELECT e.id, e.estudiante_id, e.estado, e.motivo, "
+    "       e.creado_en, e.actualizado_en, "
+    "       c.nombre AS career, u.usuario AS student_username, "
+    "       cu.id AS slot_id, s.nombre AS site, cu.inicia_en, "
+    "       cu.duracion_minutos, en.receptor AS recipient "
+    "FROM expedientes.expedientes AS e "
+    "JOIN expedientes.carreras AS c ON c.id = e.carrera_id "
+    "JOIN identidad.usuarios AS u ON u.id = e.estudiante_id "
+    "LEFT JOIN agenda.citas AS ci "
+    "       ON ci.expediente_id = e.id AND ci.estado = 'ACTIVA' "
+    "LEFT JOIN agenda.cupos AS cu ON cu.id = ci.cupo_id "
+    "LEFT JOIN agenda.sedes AS s ON s.id = cu.sede_id "
+    "LEFT JOIN expedientes.entregas AS en "
+    "       ON en.expediente_id = e.id "
+    "WHERE c.director_id = CAST(:uid AS uuid) "
+    "ORDER BY e.creado_en DESC, e.id DESC "
+    "LIMIT 200"
 )
 
 
@@ -177,10 +255,7 @@ class PostgresBackend:
 
     def _role_for_user(self, session: Session, user_id: str) -> str:
         role = session.execute(
-            text(
-                f"SELECT rol FROM identidad.roles_asignados "
-                f"WHERE usuario_id = CAST(:uid AS uuid) ORDER BY {ROLE_ORDER_SQL} LIMIT 1"
-            ),
+            _SQL_ROLE_FOR_USER,
             {"uid": str(user_id)},
         ).scalar_one_or_none()
         if role is None:
@@ -362,20 +437,8 @@ class PostgresBackend:
         self, session: Session, case_id: str, *, for_update: bool = False
     ) -> Any:
         cid = self._parse_uuid(case_id)
-        suffix = " FOR UPDATE OF e" if for_update else ""
-        row = session.execute(
-            text(
-                "SELECT e.id, e.estudiante_id, e.carrera_id, e.estado, e.motivo, "
-                "       e.version, e.creado_en, e.actualizado_en, "
-                "       c.nombre AS career, c.director_id AS career_director_id, "
-                "       u.usuario AS student_username "
-                "FROM expedientes.expedientes AS e "
-                "JOIN expedientes.carreras AS c ON c.id = e.carrera_id "
-                "JOIN identidad.usuarios AS u ON u.id = e.estudiante_id "
-                "WHERE e.id = CAST(:id AS uuid)" + suffix
-            ),
-            {"id": cid},
-        ).mappings().first()
+        stmt = _SQL_LOAD_CASE_FOR_UPDATE if for_update else _SQL_LOAD_CASE
+        row = session.execute(stmt, {"id": cid}).mappings().first()
         if row is None:
             raise HTTPException(404, "Expediente inexistente")
         return row
@@ -567,37 +630,16 @@ class PostgresBackend:
             )
         except PermisoDenegado as exc:
             raise HTTPException(403, "Rol no autorizado") from exc
-        where = ""
+        stmt = _SQL_LIST_CASES_ALL
         params: dict[str, Any] = {}
         if actor.rol == "estudiante":
-            where = "WHERE e.estudiante_id = CAST(:uid AS uuid)"
+            stmt = _SQL_LIST_CASES_STUDENT
             params["uid"] = self._actor_uuid(actor)
         elif actor.rol == "director":
-            where = "WHERE c.director_id = CAST(:uid AS uuid)"
+            stmt = _SQL_LIST_CASES_DIRECTOR
             params["uid"] = self._actor_uuid(actor)
         with self.Session() as session:
-            rows = session.execute(
-                text(
-                    "SELECT e.id, e.estudiante_id, e.estado, e.motivo, "
-                    "       e.creado_en, e.actualizado_en, "
-                    "       c.nombre AS career, u.usuario AS student_username, "
-                    "       cu.id AS slot_id, s.nombre AS site, cu.inicia_en, "
-                    "       cu.duracion_minutos, en.receptor AS recipient "
-                    "FROM expedientes.expedientes AS e "
-                    "JOIN expedientes.carreras AS c ON c.id = e.carrera_id "
-                    "JOIN identidad.usuarios AS u ON u.id = e.estudiante_id "
-                    "LEFT JOIN agenda.citas AS ci "
-                    "       ON ci.expediente_id = e.id AND ci.estado = 'ACTIVA' "
-                    "LEFT JOIN agenda.cupos AS cu ON cu.id = ci.cupo_id "
-                    "LEFT JOIN agenda.sedes AS s ON s.id = cu.sede_id "
-                    "LEFT JOIN expedientes.entregas AS en "
-                    "       ON en.expediente_id = e.id "
-                    f"{where} "
-                    "ORDER BY e.creado_en DESC, e.id DESC "
-                    "LIMIT 200"
-                ),
-                params,
-            ).mappings().all()
+            rows = session.execute(stmt, params).mappings().all()
             items: list[dict[str, Any]] = []
             for r in rows:
                 slot = self._slot_view(r)
