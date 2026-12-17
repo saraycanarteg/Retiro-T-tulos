@@ -164,6 +164,13 @@ export default function App() {
     }
   };
 
+  const navigateFromMenu = (destination: string) => {
+    const scrollRoot = document.scrollingElement;
+    if (destination !== page && scrollRoot) scrollRoot.scrollTop = 0;
+    setPage(destination);
+    setMobileNav(false);
+  };
+
   if (!authenticated) return <>
     <LoginScreen notice={loginNotice} onLogin={startSession}/>
     <Tutorial steps={loginSteps} onOpenChange={open => { resumeTutorial.current = open; }}/>
@@ -173,7 +180,7 @@ export default function App() {
     <aside className={`sidebar ${mobileNav ? 'sidebar-open' : ''}`}>
       <div className="brand"><BrandLogo/><button className="icon-button mobile-close" onClick={() => setMobileNav(false)} aria-label="Cerrar menú"><X size={19}/></button></div>
       <div className="workspace-label">MENÚ PRINCIPAL</div>
-      <nav aria-label="Navegación principal">{navigation.map(item => <button key={item.name} onClick={() => { setPage(item.name); setMobileNav(false); }} className={`nav-item ${page === item.name ? 'active' : ''}`} aria-current={page === item.name ? 'page' : undefined}><item.icon size={19}/><span>{item.name}</span>{item.name === 'Expedientes' && <span className="nav-count">{cases.length}</span>}</button>)}</nav>
+      <nav aria-label="Navegación principal">{navigation.map(item => <button key={item.name} onClick={() => navigateFromMenu(item.name)} className={`nav-item ${page === item.name ? 'active' : ''}`} aria-current={page === item.name ? 'page' : undefined}><item.icon size={19}/><span>{item.name}</span>{item.name === 'Expedientes' && <span className="nav-count">{cases.length}</span>}</button>)}</nav>
       <div className="sidebar-bottom"><div className="help-card"><div className="help-icon"><CircleHelp size={17}/></div><strong>¿Necesitas ayuda?</strong><p>Consulta la guía de tu perfil y las preguntas frecuentes.</p><button data-tour="help" onClick={() => { setPortalPanel('help'); setMobileNav(false); }}>Centro de ayuda <ArrowRight size={14}/></button></div><button className="nav-item secondary-nav" data-tour="account" onClick={() => { setPortalPanel('account'); setMobileNav(false); }}><Settings2 size={18}/><span>Mi cuenta</span></button></div>
     </aside>
     {mobileNav && <button className="mobile-backdrop" aria-label="Cerrar menú" onClick={() => setMobileNav(false)} />}
