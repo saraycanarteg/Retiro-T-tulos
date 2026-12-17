@@ -1013,3 +1013,45 @@ def test_provisional_copy_and_audit_verify_in_postgres(db_engine, pg_client):
     assert audit.status_code == 200
     assert audit.json()["valid"] is True
     assert audit.json()["total"] >= 4
+
+def test_evidencia_bloquea_aprobaciones_incompletas(db_engine, pg_client):
+    import json
+    from app.modules.demo_academics import demo_evidence
+
+    users = _users(db_engine)
+    _, student = _login(pg_client, "est1")
+    _, director = _login(pg_client, "dir1")
+    _, uar = _login(pg_client, "uar1")
+    career = "Ingeniería en Sistemas"
+    _assign_career_director(pg_client, uar, career, users["director"])
+    cid = pg_client.post("/cases", json={"career": career}, headers=student).json()["id"]
+    url = f"/cases/{cid}"
+
+    def set_evidence(username):
+        evidence = demo_evidence(username, career)
+        with db_engine.begin() as conn:
+            conn.execute(text(
+                "UPDATE expedientes.expedientes SET evidencia_revision = CAST(:e AS jsonb) "
+                "WHERE id = CAST(:id AS uuid)"
+            ), {"e": json.dumps(evidence), "id": cid})
+
+    for username in ("estudiante2", "estudiante.sin-datos"):
+        set_evidence(username)
+        response = pg_client.post(url + "/review/curricular", json={"approved": True}, headers=director)
+        assert response.status_code == 422, response.text
+    set_evidence("estudiante.documentos")
+    response = pg_client.post(url + "/review/curricular", json={"approved": True}, headers=director)
+    assert response.status_code == 200, response.text
+    response = pg_client.post(url + "/review/uar", json={
+        "approved": True, "checked_documents": ["identidad", "historial", "acta"],
+    }, headers=uar)
+    assert response.status_code == 422, response.text
+    set_evidence("estudiante1")
+    response = pg_client.post(url + "/review/uar", json={
+        "approved": True, "checked_documents": ["identidad", "historial"],
+    }, headers=uar)
+    assert response.status_code == 422, response.text
+    response = pg_client.post(url + "/review/uar", json={
+        "approved": True, "checked_documents": ["identidad", "historial", "acta"],
+    }, headers=uar)
+    assert response.status_code == 200, response.text
