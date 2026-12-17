@@ -1,6 +1,6 @@
 import { type FormEvent, useState } from 'react';
 import { FileCheck2 } from 'lucide-react';
-import { type Call, errorMessage, pdfToBase64 } from './api';
+import { ApiError, type Call, errorMessage, pdfPayload, readSignature } from './api';
 import { stateName } from './domain';
 
 type Receipt = {
@@ -12,21 +12,13 @@ type Receipt = {
 
 const CASE_ID = /^[A-Za-z0-9_-]+$/;
 
-async function readSignature(file: File | null): Promise<object | undefined> {
-  if (!file) return undefined;
-  if (file.size > 256_000) throw new Error('El paquete de firma supera el límite de 256 kB.');
-  const signature: unknown = JSON.parse(await file.text());
-  if (!signature || typeof signature !== 'object' || Array.isArray(signature)) {
-    throw new Error('El paquete de firma debe contener un objeto JSON.');
-  }
-  return signature;
-}
-
 export function SenescytView({ call }: Readonly<{ call: Call }>) {
   const [caseId, setCaseId] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [confirmation, setConfirmation] = useState<{ id: string; receipt: Receipt } | null>(null);
+  const [showSignature, setShowSignature] = useState(false);
+  const [needsSignature, setNeedsSignature] = useState(false);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -49,24 +41,23 @@ export function SenescytView({ call }: Readonly<{ call: Call }>) {
 
     setBusy(true);
     try {
-      const content = await pdfToBase64(pdf);
-      const bundle = await readSignature(signature instanceof File && signature.name ? signature : null);
-      const bytes = Uint8Array.from(atob(content), character => character.charCodeAt(0));
-      const digest = await crypto.subtle.digest('SHA-256', bytes);
-      const expectedHash = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
       const receipt = await call<Receipt>(`/cases/${id}/documents`, {
+        ...await pdfPayload(pdf),
         kind: 'resolucion',
-        content_base64: content,
-        file_name: pdf.name,
-        media_type: 'application/pdf',
-        expected_hash: expectedHash,
-        signature_bundle: bundle,
+        signature_bundle: await readSignature(signature instanceof File ? signature : null),
       });
       setConfirmation({ id, receipt });
       form.reset();
       setCaseId('');
+      setShowSignature(needsSignature);
     } catch (cause) {
-      setError(cause instanceof SyntaxError ? 'El paquete de firma no contiene JSON válido.' : errorMessage(cause));
+      if (cause instanceof ApiError && cause.status === 422 && /requiere firma criptográfica/i.test(cause.message)) {
+        setShowSignature(true);
+        setNeedsSignature(true);
+        setError('El servidor exige el archivo de firma. Adjunta el que generó el sistema de firma junto con el PDF.');
+      } else {
+        setError(errorMessage(cause));
+      }
     } finally {
       setBusy(false);
     }
@@ -89,21 +80,26 @@ export function SenescytView({ call }: Readonly<{ call: Call }>) {
         <input className="form-control" id="resolution-file" name="resolution" type="file"
           accept=".pdf,application/pdf" aria-describedby="resolution-limit" required disabled={busy}/>
         <p className="field-hint" id="resolution-limit">Tamaño máximo de 3 MB.</p>
-        <label className="field-label spaced" htmlFor="resolution-signature">Paquete de firma (JSON)</label>
-        <input className="form-control" id="resolution-signature" name="signature" type="file"
-          accept=".json,application/json" aria-describedby="resolution-signature-help" disabled={busy}/>
-        <p className="field-hint" id="resolution-signature-help">
-          Adjunta el paquete de firma verificable. Puedes omitirlo en el entorno de demostración si el servidor lo permite.
-        </p>
+        <details className="admin-entry signature-options" data-tour="resolution-signature"
+          open={showSignature} onToggle={event => setShowSignature(event.currentTarget.open)}>
+          <summary>Archivo de firma {needsSignature ? '(obligatorio)' : '(si se requiere)'}</summary>
+          <label className="field-label spaced" htmlFor="resolution-signature">Archivo generado al firmar</label>
+          <input className="form-control" id="resolution-signature" name="signature" type="file"
+            accept=".json,application/json" aria-describedby="resolution-signature-help" required={needsSignature}
+            disabled={busy} onInvalid={() => setShowSignature(true)}/>
+          <p className="field-hint" id="resolution-signature-help">
+            Selecciona el archivo adicional que te entregó el sistema de firma, en formato .json.
+          </p>
+        </details>
         {error && <div className="alert error-alert" role="alert">{error}</div>}
         <div className="modal-actions">
-          <button className="button button-primary" disabled={busy} type="submit">
+          <button className="button button-primary" data-tour="resolution-submit" disabled={busy} type="submit">
             <FileCheck2 size={17}/> {busy ? 'Registrando…' : 'Enviar resolución'}
           </button>
         </div>
       </form>
       {confirmation && (
-        <div className="info-panel" role="status">
+        <div className="info-panel" data-tour="resolution-receipt" role="status">
           <strong>Resolución registrada para {confirmation.id}</strong>
           <p>Documento {confirmation.receipt.document.id} · {stateName(confirmation.receipt.state)}</p>
           <p>Verificación{confirmation.receipt.demo ? ' de demostración' : ''} {confirmation.receipt.document.verification_status}</p>
